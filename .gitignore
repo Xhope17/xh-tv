@@ -4,4 +4,7 @@ build/
 *.idsig
 *.keystore
 screenshot.png
+screenshot_*.png
+__pycache__/
+*.pyc
 .DS_Store
