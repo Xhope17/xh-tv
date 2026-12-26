@@ -25,7 +25,7 @@ echo "[2/6] Linking resources and manifest..."
   "$BUILD/res.zip"
 
 echo "[3/6] Compiling Java sources..."
-javac -Xlint:-options -source 8 -target 8 \
+javac -Xlint:-options -source 11 -target 11 \
   -cp "$ANDROID_JAR" \
   -d "$BUILD/classes" \
   "$BUILD/gen/com/xhope/tvlauncher/R.java" \
@@ -34,9 +34,12 @@ javac -Xlint:-options -source 8 -target 8 \
 echo "[4/6] Converting bytecode to DEX with d8..."
 "$BT/d8" --lib "$ANDROID_JAR" --min-api 26 --output "$BUILD/dex" $(find "$BUILD/classes" -name '*.class')
 
-echo "[5/6] Packaging and aligning APK..."
+echo "[5/6] Packaging assets and aligning APK..."
 cp "$BUILD/base.apk" "$BUILD/unaligned.apk"
 (cd "$BUILD/dex" && zip -q -u "$BUILD/unaligned.apk" classes.dex)
+if [ -d "$ROOT/assets" ]; then
+  (cd "$ROOT" && zip -q -r -u "$BUILD/unaligned.apk" assets)
+fi
 "$BT/zipalign" -f -p 4 "$BUILD/unaligned.apk" "$BUILD/aligned.apk"
 
 echo "[6/6] Signing APK..."
