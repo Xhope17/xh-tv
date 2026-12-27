@@ -13,10 +13,13 @@ javac -Xlint:-options -source 11 -target 11 \
   -cp "$ANDROID_JAR:$ROOT/build/classes" \
   -d "$OUT" \
   "$ROOT/tests/WatchNextLogicTest.java" \
-  "$ROOT/tests/LauncherRulesTest.java"
+  "$ROOT/tests/LauncherRulesTest.java" \
+  "$ROOT/tests/PrivateDnsModeTest.java"
 
 echo "[2/2] Running JVM unit tests..."
 echo " -> WatchNextLogicTest"
 java -cp "$OUT:$ROOT/build/classes:$ANDROID_JAR" WatchNextLogicTest
 echo " -> LauncherRulesTest"
 java -cp "$OUT:$ROOT/build/classes:$ANDROID_JAR" LauncherRulesTest
+echo " -> PrivateDnsModeTest"
+java -cp "$OUT:$ROOT/build/classes:$ANDROID_JAR" PrivateDnsModeTest
