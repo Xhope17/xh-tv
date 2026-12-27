@@ -64,6 +64,8 @@ public class WallpaperHelper {
     }
 
     private static final Map<Integer, Drawable> SWATCH_CACHE = new HashMap<>();
+    private static final android.util.LruCache<Integer, Bitmap> HERO_CACHE = new android.util.LruCache<>(1);
+    private static final android.util.LruCache<Integer, Bitmap> FG_CACHE = new android.util.LruCache<>(1);
 
     public static final String[] PRESET_NAMES = {
             "Lago Alpino",
@@ -197,22 +199,31 @@ public class WallpaperHelper {
 
     public static Drawable buildPresetDrawable(Context ctx, int presetIndex) {
         int key = normalizePreset(presetIndex);
+        Bitmap cached = HERO_CACHE.get(key);
+        if (cached != null && !cached.isRecycled()) {
+            return new BitmapDrawable(ctx.getResources(), cached);
+        }
         int resId = getHeroResId(key);
         if (resId != 0) {
             try {
+                // Opaque wallpaper JPGs need no alpha channel; RGB_565 cuts native RAM & GPU texture memory in half
                 BitmapFactory.Options opts = new BitmapFactory.Options();
-                opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                opts.inPreferredConfig = Bitmap.Config.RGB_565;
                 Bitmap bmp = BitmapFactory.decodeResource(ctx.getResources(), resId, opts);
-                if (bmp != null) return new BitmapDrawable(ctx.getResources(), bmp);
+                if (bmp != null) {
+                    HERO_CACHE.put(key, bmp);
+                    return new BitmapDrawable(ctx.getResources(), bmp);
+                }
             } catch (Throwable ignored) {}
         }
         int[] c = OBSIDIAN_COLORS;
         int w = 960, h = 540;
-        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
         Canvas canvas = new Canvas(bmp);
         Paint base = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         base.setShader(new LinearGradient(0, 0, w, h, new int[]{c[0], c[1], c[3]}, new float[]{0f, 0.48f, 1f}, Shader.TileMode.CLAMP));
         canvas.drawRect(0, 0, w, h, base);
+        HERO_CACHE.put(key, bmp);
         return new BitmapDrawable(ctx.getResources(), bmp);
     }
 
@@ -220,11 +231,18 @@ public class WallpaperHelper {
         int key = normalizePreset(presetIndex);
         int resId = getHeroFgResId(key);
         if (resId == 0) return null;
+        Bitmap cached = FG_CACHE.get(key);
+        if (cached != null && !cached.isRecycled()) {
+            return new BitmapDrawable(ctx.getResources(), cached);
+        }
         try {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             Bitmap bmp = BitmapFactory.decodeResource(ctx.getResources(), resId, opts);
-            if (bmp != null) return new BitmapDrawable(ctx.getResources(), bmp);
+            if (bmp != null) {
+                FG_CACHE.put(key, bmp);
+                return new BitmapDrawable(ctx.getResources(), bmp);
+            }
         } catch (Throwable ignored) {}
         return null;
     }
@@ -263,7 +281,7 @@ public class WallpaperHelper {
 
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = calcInSampleSize(bounds.outWidth, bounds.outHeight, Math.max(targetW, 1280), Math.max(targetH, 720));
-            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
             Bitmap bmp = BitmapFactory.decodeFile(path, opts);
             if (bmp == null) return null;
             return new BitmapDrawable(ctx.getResources(), bmp);

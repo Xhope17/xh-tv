@@ -90,6 +90,7 @@ public class ArtGalleryView extends FrameLayout {
     private TextView subtitleView;
 
     private int currentIndex = -1;
+    private volatile int decodeSeq = 0;
     private boolean running = false;
 
     private final Runnable advanceTask = new Runnable() {
@@ -284,9 +285,16 @@ public class ArtGalleryView extends FrameLayout {
 
     public void stop() {
         running = false;
+        decodeSeq++;
         handler.removeCallbacks(advanceTask);
         imgA.animate().cancel();
         imgB.animate().cancel();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        stop();
     }
 
     public void showNextArtwork() {
@@ -302,13 +310,15 @@ public class ArtGalleryView extends FrameLayout {
     }
 
     private void displayArtwork(final Artwork art) {
+        final int seq = ++decodeSeq;
+        final Context appCtx = getContext().getApplicationContext();
         new Thread(new Runnable() {
             @Override
             public void run() {
                 final Bitmap bmp = art.isAsset
-                        ? WallpaperHelper.loadAssetBitmap(getContext(), art.source)
+                        ? WallpaperHelper.loadAssetBitmap(appCtx, art.source)
                         : decodeFileSampled(art.source);
-                if (bmp == null) return;
+                if (bmp == null || seq != decodeSeq) return;
                 final Placement placement = analyzeBestCorner(bmp);
                 final boolean darkCaption = isAreaBright(bmp, 0f, 0.72f, 0.35f, 1f);
                 final int edgeColor = sampleEdgeColor(bmp);
@@ -316,6 +326,7 @@ public class ArtGalleryView extends FrameLayout {
                 post(new Runnable() {
                     @Override
                     public void run() {
+                        if (seq != decodeSeq) return;
                         applyArtworkOnUi(art, bmp, placement, darkCaption, edgeColor);
                     }
                 });

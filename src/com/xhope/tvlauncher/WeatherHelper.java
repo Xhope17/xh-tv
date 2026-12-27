@@ -6,6 +6,7 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class WeatherHelper {
 
@@ -30,6 +31,7 @@ public class WeatherHelper {
     }
 
     private static final long CACHE_MS = 30L * 60L * 1000L;
+    private static final AtomicBoolean IN_FLIGHT = new AtomicBoolean(false);
 
     public static void fetchIfNeeded(final Prefs prefs, final boolean force, final Callback cb) {
         long age = System.currentTimeMillis() - prefs.getWeatherTimestamp();
@@ -43,6 +45,7 @@ public class WeatherHelper {
             ));
             return;
         }
+        if (!IN_FLIGHT.compareAndSet(false, true)) return;
 
         new Thread(new Runnable() {
             @Override
@@ -93,6 +96,8 @@ public class WeatherHelper {
                                 prefs.getWeatherLon()
                         ));
                     }
+                } finally {
+                    IN_FLIGHT.set(false);
                 }
             }
         }).start();
@@ -102,12 +107,18 @@ public class WeatherHelper {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setConnectTimeout(6000);
         conn.setReadTimeout(6000);
-        conn.setRequestProperty("User-Agent", "xh-tv-launcher/0.2");
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line);
-            return sb.toString();
+        conn.setRequestProperty("User-Agent", "xh-tv-launcher/0.3");
+        try {
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new java.io.IOException("HTTP " + status);
+            }
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                return sb.toString();
+            }
         } finally {
             conn.disconnect();
         }
