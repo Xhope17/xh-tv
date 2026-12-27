@@ -1,7 +1,9 @@
 package com.bmodev.xhtv.ui;
 
 import com.bmodev.xhtv.data.Prefs;
+import com.bmodev.xhtv.data.PrivateDnsRepository;
 import com.bmodev.xhtv.data.WallpaperRepository;
+import com.bmodev.xhtv.domain.PrivateDnsMode;
 import com.bmodev.xhtv.dream.ArtGalleryView;
 import com.bmodev.xhtv.model.AppEntry;
 
@@ -13,10 +15,13 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -544,5 +549,61 @@ public final class PickerDialogs {
         } else if (footerBtn != null) {
             footerBtn.requestFocus();
         }
+    }
+
+    public static void showCustomDnsDialog(final Context ctx, final Prefs prefs,
+                                           final String currentHost, final Runnable onSaved) {
+        final Dialog d = ModalUi.createGlassDialog(ctx, 480);
+        if (d.getWindow() != null) {
+            d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        LinearLayout panel = ModalUi.createModalPanel(ctx, "DNS personalizado",
+                "Escribe un hostname DNS-over-TLS válido (sin https://)");
+
+        final EditText input = new EditText(ctx);
+        String initial = (currentHost != null && !currentHost.isEmpty()) ? currentHost : prefs.getCustomDnsHost();
+        input.setText(initial);
+        input.setSelection(input.getText().length());
+        input.setHint("ej: abc123.dns.nextdns.io");
+        input.setHintTextColor(0x66FFFFFF);
+        input.setTextColor(0xFFFFFFFF);
+        input.setTextSize(15f);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setBackground(UiFactory.roundRect(0x28FFFFFF, UiFactory.dp(ctx, 12), 0x60FFFFFF, UiFactory.dp(ctx, 1)));
+        input.setPadding(UiFactory.dp(ctx, 14), UiFactory.dp(ctx, 12), UiFactory.dp(ctx, 14), UiFactory.dp(ctx, 12));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.topMargin = UiFactory.dp(ctx, 6);
+        ilp.bottomMargin = UiFactory.dp(ctx, 14);
+        panel.addView(input, ilp);
+
+        panel.addView(ModalUi.createMenuRow(ctx, "Guardar y aplicar", null, new Runnable() {
+            @Override
+            public void run() {
+                String host = PrivateDnsMode.normalizeHostname(input.getText().toString());
+                if (!PrivateDnsMode.isValidHostname(host)) {
+                    Toast.makeText(ctx, "Hostname inválido. Ejemplo: dns.quad9.net", Toast.LENGTH_LONG).show();
+                    input.requestFocus();
+                    return;
+                }
+                prefs.setCustomDnsHost(host);
+                if (!PrivateDnsRepository.apply(ctx, PrivateDnsMode.custom(host))) {
+                    Toast.makeText(ctx, "No se pudo aplicar el DNS (revisa permiso ADB)", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(ctx, "DNS aplicado: " + host, Toast.LENGTH_SHORT).show();
+                }
+                d.dismiss();
+                if (onSaved != null) onSaved.run();
+            }
+        }));
+        panel.addView(ModalUi.createMenuRow(ctx, "Cancelar", null, new Runnable() {
+            @Override
+            public void run() { d.dismiss(); }
+        }));
+
+        d.setContentView(panel);
+        d.show();
+        input.requestFocus();
     }
 }

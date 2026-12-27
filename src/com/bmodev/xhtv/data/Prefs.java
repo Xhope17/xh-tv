@@ -191,6 +191,12 @@ public class Prefs {
         sp.edit().putString("art_fixed_src", src != null ? src : "").apply();
     }
 
+    // Custom Private DNS hostname (saved separately so switching presets remembers it)
+    public String getCustomDnsHost() { return sp.getString("dns_custom_host", ""); }
+    public void setCustomDnsHost(String host) {
+        sp.edit().putString("dns_custom_host", host != null ? host.trim() : "").apply();
+    }
+
     private static List<String> splitList(String raw) {
         if (raw == null || raw.isEmpty()) return new ArrayList<>();
         return new ArrayList<>(Arrays.asList(raw.split(",")));

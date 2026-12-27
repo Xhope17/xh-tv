@@ -17,9 +17,12 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.bmodev.xhtv.data.Prefs;
+import com.bmodev.xhtv.data.PrivateDnsRepository;
 import com.bmodev.xhtv.data.WallpaperRepository;
+import com.bmodev.xhtv.domain.PrivateDnsMode;
 import com.bmodev.xhtv.dream.ArtPreviewActivity;
 
 /**
@@ -144,6 +147,7 @@ public final class SettingsDialog {
         detailPane.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         final int[] activeCat = {0};
+        final boolean[] dnsCustomPending = {false};
         final View[] navViews = new View[5];
         final String[] catTitles = {"Apariencia", "Reloj y clima", "Inicio y apps", "Galería de arte", "Televisor"};
         final String[] catSubs = {
@@ -532,6 +536,97 @@ public final class SettingsDialog {
                         }
                     }));
                 } else { // Televisor
+                    final PrivateDnsMode sysDns = PrivateDnsRepository.readCurrent(ctx);
+                    if (sysDns.isCustom && sysDns.hostname != null && !sysDns.hostname.isEmpty()
+                            && prefs.getCustomDnsHost().isEmpty()) {
+                        prefs.setCustomDnsHost(sysDns.hostname);
+                    }
+                    final boolean isCustomActive = dnsCustomPending[0] || sysDns.isCustom;
+                    final PrivateDnsMode displayDns = isCustomActive ? PrivateDnsMode.CUSTOM_SLOT : sysDns;
+                    final boolean canWriteDns = PrivateDnsRepository.hasWritePermission(ctx);
+                    final String savedCustom = (sysDns.isCustom && sysDns.hostname != null && !sysDns.hostname.isEmpty())
+                            ? sysDns.hostname : prefs.getCustomDnsHost();
+
+                    if (canWriteDns) {
+                        final Runnable[] stepDns = new Runnable[2];
+                        stepDns[0] = new Runnable() {
+                            @Override
+                            public void run() {
+                                PrivateDnsMode next = PrivateDnsMode.step(displayDns, -1);
+                                if (next.isCustom) {
+                                    String host = prefs.getCustomDnsHost();
+                                    if (PrivateDnsMode.isValidHostname(host)) {
+                                        dnsCustomPending[0] = false;
+                                        if (!PrivateDnsRepository.apply(ctx, PrivateDnsMode.custom(host))) {
+                                            Toast.makeText(ctx, "No se pudo cambiar el DNS privado", Toast.LENGTH_SHORT).show();
+                                        }
+                                    } else {
+                                        dnsCustomPending[0] = true;
+                                    }
+                                } else {
+                                    dnsCustomPending[0] = false;
+                                    if (!PrivateDnsRepository.apply(ctx, next)) {
+                                        Toast.makeText(ctx, "No se pudo cambiar el DNS privado", Toast.LENGTH_SHORT).show();
+                                    }
+                                }
+                                renderCategory[0].run();
+                            }
+                        };
+                        stepDns[1] = new Runnable() {
+                            @Override
+                            public void run() {
+                                PrivateDnsMode next = PrivateDnsMode.step(displayDns, 1);
+                                if (next.isCustom) {
+                                    String host = prefs.getCustomDnsHost();
+                                    if (PrivateDnsMode.isValidHostname(host)) {
+                                        dnsCustomPending[0] = false;
+                                        if (!PrivateDnsRepository.apply(ctx, PrivateDnsMode.custom(host))) {
+                                            Toast.makeText(ctx, "No se pudo cambiar el DNS privado", Toast.LENGTH_SHORT).show();
+                                        }
+                                    } else {
+                                        dnsCustomPending[0] = true;
+                                    }
+                                } else {
+                                    dnsCustomPending[0] = false;
+                                    if (!PrivateDnsRepository.apply(ctx, next)) {
+                                        Toast.makeText(ctx, "No se pudo cambiar el DNS privado", Toast.LENGTH_SHORT).show();
+                                    }
+                                }
+                                renderCategory[0].run();
+                            }
+                        };
+                        detailList.addView(SettingsRows.createChipRow(ctx, "DNS privado", displayDns.label,
+                                editState, stepDns[0], stepDns[1]));
+                    } else {
+                        detailList.addView(SettingsRows.createActionRow(ctx, "DNS privado", displayDns.label, new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(ctx, "Requiere permiso WRITE_SECURE_SETTINGS por ADB", Toast.LENGTH_LONG).show();
+                            }
+                        }));
+                    }
+
+                    String customVal = savedCustom.isEmpty() ? (isCustomActive ? "Escribir host" : "Sin configurar") : savedCustom;
+                    View customRow = SettingsRows.createActionRow(ctx, "Host personalizado", customVal, new Runnable() {
+                        @Override
+                        public void run() {
+                            editing[0] = false;
+                            PickerDialogs.showCustomDnsDialog(ctx, prefs, savedCustom, new Runnable() {
+                                @Override
+                                public void run() {
+                                    dnsCustomPending[0] = false;
+                                    renderCategory[0].run();
+                                }
+                            });
+                        }
+                    });
+                    if (!canWriteDns || !isCustomActive) {
+                        customRow.setAlpha(0.36f);
+                        customRow.setFocusable(false);
+                        customRow.setClickable(false);
+                    }
+                    detailList.addView(customRow);
+
                     detailList.addView(SettingsRows.createActionRow(ctx, "Ajustes del sistema TV", "Abrir", new Runnable() {
                         @Override
                         public void run() {
@@ -551,6 +646,14 @@ public final class SettingsDialog {
                             }
                         }
                     }));
+                    TextView dnsNote = new TextView(ctx);
+                    dnsNote.setText(canWriteDns
+                            ? "AdGuard bloquea anuncios y rastreadores; AdGuard Family añade filtro adulto y SafeSearch. Cloudflare y Google no bloquean contenido. Si eliges Personalizado, puedes editar el host guardado."
+                            : "Para cambiar el DNS desde aquí hay que conceder WRITE_SECURE_SETTINGS una vez por ADB.");
+                    dnsNote.setTextColor(0x88FFFFFF);
+                    dnsNote.setTextSize(11.5f);
+                    dnsNote.setPadding(UiFactory.dp(ctx, 6), UiFactory.dp(ctx, 10), UiFactory.dp(ctx, 6), 0);
+                    detailList.addView(dnsNote);
                 }
 
                 if (focusIdx >= 0 && focusIdx < detailList.getChildCount()) {
