@@ -1,4 +1,4 @@
-package com.xhope.tvlauncher;
+package com.bmodev.xhtv.ui;
 
 import android.content.Context;
 import android.graphics.Bitmap;

@@ -1,4 +1,9 @@
-package com.xhope.tvlauncher;
+package com.bmodev.xhtv.ui;
+
+import com.bmodev.xhtv.data.Prefs;
+import com.bmodev.xhtv.data.WallpaperRepository;
+import com.bmodev.xhtv.dream.ArtGalleryView;
+import com.bmodev.xhtv.model.AppEntry;
 
 import android.Manifest;
 import android.app.Activity;
@@ -30,13 +35,13 @@ import java.util.Set;
 /**
  * Full-screen glass picker modals for artworks, excluded/hidden apps, and local wallpaper files.
  */
-final class PickerDialogs {
+public final class PickerDialogs {
 
-    interface AppPkgAction {
+    public interface AppPkgAction {
         void apply(String pkg);
     }
 
-    interface Host {
+    public interface Host {
         void onWallpaperChanged();
         void onContinueRowChanged();
         void onRequestStoragePermission();
@@ -45,7 +50,7 @@ final class PickerDialogs {
 
     private PickerDialogs() {}
 
-    static void showArtworkPicker(final Context ctx, final Prefs prefs) {
+    public static void showArtworkPicker(final Context ctx, final Prefs prefs) {
         final Dialog d = new Dialog(ctx, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen);
         FrameLayout backdrop = new FrameLayout(ctx);
         backdrop.setBackgroundColor(0xA605070E);
@@ -208,7 +213,7 @@ final class PickerDialogs {
         if (list.getChildCount() > 0) list.getChildAt(0).requestFocus();
     }
 
-    static void showWatchNextExcluded(final Context ctx, final Prefs prefs,
+    public static void showWatchNextExcluded(final Context ctx, final Prefs prefs,
                                       final List<AppEntry> allApps, final Map<String, AppEntry> appByPkg,
                                       final Host host) {
         showAppIconList(
@@ -238,7 +243,7 @@ final class PickerDialogs {
                 });
     }
 
-    static void showAddExcludedApp(final Context ctx, final Prefs prefs,
+    public static void showAddExcludedApp(final Context ctx, final Prefs prefs,
                                    final List<AppEntry> allApps, final Map<String, AppEntry> appByPkg,
                                    final Host host) {
         Set<String> excluded = prefs.getWatchNextExcluded();
@@ -271,7 +276,7 @@ final class PickerDialogs {
                 null, null);
     }
 
-    static void showHiddenApps(final Context ctx, final Prefs prefs, final Map<String, AppEntry> appByPkg) {
+    public static void showHiddenApps(final Context ctx, final Prefs prefs, final Map<String, AppEntry> appByPkg) {
         showAppIconList(
                 ctx, appByPkg,
                 "Apps ocultas",
@@ -294,7 +299,7 @@ final class PickerDialogs {
                 null, null);
     }
 
-    static void showWallpaperPicker(final Activity act, final Prefs prefs, final Host host) {
+    public static void showWallpaperPicker(final Activity act, final Prefs prefs, final Host host) {
         if (act.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             host.onRequestStoragePermission();
         }
@@ -320,7 +325,7 @@ final class PickerDialogs {
             }
         }));
 
-        List<File> files = WallpaperHelper.findLocalImages(act);
+        List<File> files = WallpaperRepository.findLocalImages(act);
         if (!files.isEmpty()) {
             ModalUi.addSectionHeader(act, list, "Imágenes en la TV");
             for (final File f : files) {

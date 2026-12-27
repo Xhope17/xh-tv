@@ -1,4 +1,4 @@
-package com.xhope.tvlauncher;
+package com.bmodev.xhtv.dream;
 
 import android.service.dreams.DreamService;
 import android.view.KeyEvent;

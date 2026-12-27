@@ -1,4 +1,7 @@
-package com.xhope.tvlauncher;
+package com.bmodev.xhtv.ui;
+
+import com.bmodev.xhtv.data.Prefs;
+import com.bmodev.xhtv.data.WallpaperRepository;
 
 import android.content.Context;
 import android.graphics.Typeface;
@@ -16,16 +19,16 @@ import android.widget.TextView;
 /**
  * Reusable row, toggle, chip, and wallpaper-swatch view builders for the Settings dialog.
  */
-final class SettingsRows {
+public final class SettingsRows {
 
-    interface EditState {
+    public interface EditState {
         boolean isEditing();
         void setEditing(boolean editing);
     }
 
     private SettingsRows() {}
 
-    static boolean focusFirstControlInList(ViewGroup group) {
+    public static boolean focusFirstControlInList(ViewGroup group) {
         if (group == null) return false;
         for (int i = 0; i < group.getChildCount(); i++) {
             View child = group.getChildAt(i);
@@ -41,7 +44,7 @@ final class SettingsRows {
         return false;
     }
 
-    static View createToggleRow(final Context ctx, String label, final boolean isOn, final Runnable onToggle) {
+    public static View createToggleRow(final Context ctx, String label, final boolean isOn, final Runnable onToggle) {
         LinearLayout row = createBaseRow(ctx, label);
         final TextView pill = new TextView(ctx);
         pill.setText(isOn ? "ACTIVADO" : "DESACTIVADO");
@@ -74,7 +77,7 @@ final class SettingsRows {
         return row;
     }
 
-    static View createChipRow(final Context ctx, String label, String value, final EditState state,
+    public static View createChipRow(final Context ctx, String label, String value, final EditState state,
                               final Runnable onPrev, final Runnable onNext) {
         final LinearLayout row = createBaseRow(ctx, label);
         final TextView chip = new TextView(ctx);
@@ -141,7 +144,7 @@ final class SettingsRows {
         return row;
     }
 
-    static View createActionRow(Context ctx, String label, String actionLabel, final Runnable onClick) {
+    public static View createActionRow(Context ctx, String label, String actionLabel, final Runnable onClick) {
         LinearLayout row = createBaseRow(ctx, label);
         final TextView act = new TextView(ctx);
         act.setText(actionLabel + "  ›");
@@ -164,7 +167,7 @@ final class SettingsRows {
         return row;
     }
 
-    static LinearLayout createBaseRow(Context ctx, String label) {
+    public static LinearLayout createBaseRow(Context ctx, String label) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -191,7 +194,7 @@ final class SettingsRows {
         return row;
     }
 
-    static View createMoreWallpapersTile(Context ctx, int extraCount, final Runnable onPick) {
+    public static View createMoreWallpapersTile(Context ctx, int extraCount, final Runnable onPick) {
         final FrameLayout outer = new FrameLayout(ctx);
         outer.setFocusable(true);
         outer.setFocusableInTouchMode(false);
@@ -236,7 +239,7 @@ final class SettingsRows {
         return outer;
     }
 
-    static View createWallpaperSwatch(Context ctx, int presetIdx, final boolean selected, final Runnable onPick) {
+    public static View createWallpaperSwatch(Context ctx, int presetIdx, final boolean selected, final Runnable onPick) {
         final FrameLayout outer = new FrameLayout(ctx);
         outer.setFocusable(true);
         outer.setFocusableInTouchMode(false);
@@ -260,7 +263,7 @@ final class SettingsRows {
 
         ImageView iv = new ImageView(ctx);
         iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        iv.setImageDrawable(WallpaperHelper.buildSwatchDrawable(ctx, presetIdx == 0 ? Prefs.BG_HERO_ALPINE : presetIdx));
+        iv.setImageDrawable(WallpaperRepository.buildSwatchDrawable(ctx, presetIdx == 0 ? Prefs.BG_HERO_ALPINE : presetIdx));
         inner.addView(iv, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 

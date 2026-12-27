@@ -1,4 +1,4 @@
-package com.xhope.tvlauncher;
+package com.bmodev.xhtv.ui;
 
 import android.app.Dialog;
 import android.content.Context;
@@ -18,11 +18,11 @@ import java.util.Locale;
 /**
  * Shared translucent glass dialog, header, and menu-row builders used across modals.
  */
-final class ModalUi {
+public final class ModalUi {
 
     private ModalUi() {}
 
-    static Dialog createGlassDialog(Context ctx, int widthDp) {
+    public static Dialog createGlassDialog(Context ctx, int widthDp) {
         Dialog d = new Dialog(ctx);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         Window w = d.getWindow();
@@ -35,7 +35,7 @@ final class ModalUi {
         return d;
     }
 
-    static LinearLayout createModalPanel(Context ctx, String title, String subtitle) {
+    public static LinearLayout createModalPanel(Context ctx, String title, String subtitle) {
         LinearLayout panel = new LinearLayout(ctx);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackground(UiFactory.roundRect(0xEB151822, UiFactory.dp(ctx, 24), 0x40FFFFFF, UiFactory.dp(ctx, 1)));
@@ -62,7 +62,7 @@ final class ModalUi {
         return panel;
     }
 
-    static View createMenuRow(Context ctx, String label, String value, final Runnable onClick) {
+    public static View createMenuRow(Context ctx, String label, String value, final Runnable onClick) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -108,7 +108,7 @@ final class ModalUi {
         return row;
     }
 
-    static void addSectionHeader(Context ctx, LinearLayout parent, String text) {
+    public static void addSectionHeader(Context ctx, LinearLayout parent, String text) {
         TextView h = new TextView(ctx);
         h.setText(text.toUpperCase(Locale.ROOT));
         h.setTextColor(0x88FFFFFF);

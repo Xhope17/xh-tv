@@ -1,4 +1,7 @@
-package com.xhope.tvlauncher;
+package com.bmodev.xhtv.ui;
+
+import com.bmodev.xhtv.data.Prefs;
+import com.bmodev.xhtv.data.WallpaperRepository;
 
 import android.content.Context;
 import android.graphics.Typeface;
@@ -19,9 +22,9 @@ import android.widget.Toast;
 /**
  * Full-screen scalable scrolling wallpaper explorer with live async preview and edge indicators.
  */
-final class WallpaperExplorer {
+public final class WallpaperExplorer {
 
-    interface Host {
+    public interface Host {
         void onPreviewPreset(int presetVal);
         void onSetExplorerUiHidden(boolean hidden);
         void onClosed(boolean applied, int prevPreset, boolean prevCustom);
@@ -29,7 +32,7 @@ final class WallpaperExplorer {
 
     private WallpaperExplorer() {}
 
-    static View show(final Context ctx, final FrameLayout root, final Prefs prefs,
+    public static View show(final Context ctx, final FrameLayout root, final Prefs prefs,
                      final Handler uiHandler, int initialIndex, final Host host) {
         final int prevPreset = prefs.getBgPreset();
         final boolean prevCustom = prefs.isUseCustomWallpaper();
@@ -111,7 +114,7 @@ final class WallpaperExplorer {
             }
         };
 
-        final int total = WallpaperHelper.PRESET_NAMES.length;
+        final int total = WallpaperRepository.PRESET_NAMES.length;
         final View[] tiles = new View[total];
         int tw = UiFactory.dp(ctx, 70);
         int th = UiFactory.dp(ctx, 40);
@@ -126,7 +129,7 @@ final class WallpaperExplorer {
         for (int i = 0; i < total; i++) {
             final int idx = i;
             final int presetVal = (i == 0) ? Prefs.BG_HERO_ALPINE : i;
-            final boolean isSaved = !prevCustom && WallpaperHelper.normalizePreset(prevPreset) == idx;
+            final boolean isSaved = !prevCustom && WallpaperRepository.normalizePreset(prevPreset) == idx;
             final FrameLayout outer = new FrameLayout(ctx);
             outer.setFocusable(true);
             outer.setFocusableInTouchMode(false);
@@ -139,7 +142,7 @@ final class WallpaperExplorer {
             UiFactory.applyRoundedClip(inner, UiFactory.dp(ctx, 9));
             ImageView iv = new ImageView(ctx);
             iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            iv.setImageDrawable(WallpaperHelper.buildSwatchDrawable(ctx, presetVal));
+            iv.setImageDrawable(WallpaperRepository.buildSwatchDrawable(ctx, presetVal));
             inner.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             outer.addView(inner, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -151,7 +154,7 @@ final class WallpaperExplorer {
                     outer.setBackground(hasFocus ? focRim : idleRim);
                     if (hasFocus) {
                         String hint = scrollable ? ((idx + 1) + "/" + total + "  ·  ") : "";
-                        sceneName.setText(hint + WallpaperHelper.PRESET_NAMES[idx] + "   ·   OK: aplicar   ·   Atrás: cancelar");
+                        sceneName.setText(hint + WallpaperRepository.PRESET_NAMES[idx] + "   ·   OK: aplicar   ·   Atrás: cancelar");
                         if (scrollable) {
                             int targetX = (v.getLeft() + v.getWidth() / 2) - (hsv.getWidth() / 2);
                             hsv.smoothScrollTo(Math.max(0, targetX), 0);
@@ -173,7 +176,7 @@ final class WallpaperExplorer {
                     root.removeView(overlay);
                     host.onSetExplorerUiHidden(false);
                     host.onClosed(true, prevPreset, prevCustom);
-                    Toast.makeText(ctx, "Fondo aplicado: " + WallpaperHelper.PRESET_NAMES[idx], Toast.LENGTH_SHORT).show();
+                    Toast.makeText(ctx, "Fondo aplicado: " + WallpaperRepository.PRESET_NAMES[idx], Toast.LENGTH_SHORT).show();
                 }
             });
             outer.setOnKeyListener(new View.OnKeyListener() {

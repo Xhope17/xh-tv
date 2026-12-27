@@ -1,4 +1,7 @@
-package com.xhope.tvlauncher;
+package com.bmodev.xhtv.data;
+
+import com.bmodev.xhtv.domain.WatchNextLogic;
+import com.bmodev.xhtv.model.WatchItem;
 
 import android.content.Context;
 import android.content.Intent;
@@ -32,30 +35,19 @@ import java.util.concurrent.Executors;
 /**
  * Reads genuine Android TV "Watch Next" programs and loads their poster thumbnails.
  */
-public class WatchNextHelper {
+public class WatchNextRepository {
 
     public static final Uri WATCH_NEXT_URI = Uri.parse("content://android.media.tv/watch_next_program");
     private static final Uri CHANNEL_URI = Uri.parse("content://android.media.tv/channel");
     private static final Uri PREVIEW_URI = Uri.parse("content://android.media.tv/preview_program");
 
-    private static boolean isContinueWatchingChannelName(String raw) {
-        if (raw == null || raw.isEmpty()) return false;
-        String n = raw.trim().toLowerCase(Locale.ROOT);
-        return n.contains("seguir viendo")
-                || n.contains("seguir mirando")
-                || n.contains("continuar viendo")
-                || n.contains("continue watching")
-                || n.contains("watch next")
-                || n.contains("next up")
-                || n.contains("reanudar");
-    }
 
     /**
      * Reads genuine "Continue Watching / Seguir viendo" rows from preview channels
      * (used by streaming apps that publish their resume row as a channel instead of watch_next_program).
      * Queries without SQL selection/sort because TvProvider rejects selection on preview_program for third-party callers.
      */
-    private static void appendContinuePreviewChannels(Context ctx, Prefs prefs, Set<String> excludedPkgs, List<Item> out) {
+    private static void appendContinuePreviewChannels(Context ctx, Prefs prefs, Set<String> excludedPkgs, List<WatchItem> out) {
         Map<Long, String> matchingChannels = new HashMap<>();
         Cursor ch = null;
         try {
@@ -123,13 +115,7 @@ public class WatchNextHelper {
                     String epTitle = getStr(pr, "episode_title");
                     String season = getStr(pr, "season_display_number");
                     String epNum = getStr(pr, "episode_display_number");
-                    String subtitle = "";
-                    if (season != null && !season.isEmpty() && epNum != null && !epNum.isEmpty()) {
-                        subtitle = "T" + season + " E" + epNum;
-                        if (epTitle != null && !epTitle.isEmpty()) subtitle += " · " + epTitle;
-                    } else if (epTitle != null && !epTitle.isEmpty()) {
-                        subtitle = epTitle;
-                    }
+                    String subtitle = buildSubtitle(season, epNum, epTitle);
 
                     String thumb = getStr(pr, "thumbnail_uri");
                     if (thumb == null || thumb.isEmpty()) thumb = getStr(pr, "poster_art_uri");
@@ -142,7 +128,7 @@ public class WatchNextHelper {
                         list = new ArrayList<>();
                         byChannel.put(chId, list);
                     }
-                    list.add(new WeightedItem(weight, rowId, new Item(
+                    list.add(new WeightedItem(weight, rowId, new WatchItem(
                             pkg, title.trim(), subtitle, thumb, intentUri,
                             progress, 0L, 0,
                             parseLeadingInt(season), parseLeadingInt(epNum))));
@@ -173,11 +159,11 @@ public class WatchNextHelper {
             long baseTs = openedAt > 0L ? openedAt : unknownRecencyAnchor;
 
             for (int i = 0; i < Math.min(4, list.size()); i++) {
-                Item raw = list.get(i).item;
+                WatchItem raw = list.get(i).item;
                 // Only the top item (#0) can be reasonably attributed to the app's last open time;
                 // older items have unknown watch dates (0L) so they are never falsely clustered next to item #0.
                 long estTs = (i == 0) ? baseTs : 0L;
-                out.add(new Item(
+                out.add(new WatchItem(
                         raw.packageName, raw.title, raw.subtitle, raw.posterUri, raw.intentUri,
                         raw.progress, estTs, raw.watchNextType, raw.seasonNum, raw.episodeNum));
             }
@@ -187,9 +173,9 @@ public class WatchNextHelper {
     private static class WeightedItem {
         final long weight;
         final long rowId;
-        final Item item;
+        final WatchItem item;
 
-        WeightedItem(long weight, long rowId, Item item) {
+        WeightedItem(long weight, long rowId, WatchItem item) {
             this.weight = weight;
             this.rowId = rowId;
             this.item = item;
@@ -202,54 +188,19 @@ public class WatchNextHelper {
     private static final ExecutorService THUMB_EXEC = Executors.newFixedThreadPool(2);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
-    public static class Item {
-        public final String packageName;
-        public final String title;
-        public final String subtitle;
-        public final String posterUri;
-        public final String intentUri;
-        public final float progress; // 0..1, or -1 if unknown
-        public final long lastEngagement;
-        public final int watchNextType;
-        public final int seasonNum;
-        public final int episodeNum;
 
-        public Item(String packageName, String title, String subtitle, String posterUri, String intentUri,
-                    float progress, long lastEngagement, int watchNextType, int seasonNum, int episodeNum) {
-            this.packageName = packageName;
-            this.title = title;
-            this.subtitle = subtitle;
-            this.posterUri = posterUri;
-            this.intentUri = intentUri;
-            this.progress = progress;
-            this.lastEngagement = lastEngagement;
-            this.watchNextType = watchNextType;
-            this.seasonNum = seasonNum;
-            this.episodeNum = episodeNum;
-        }
-    }
+    public static String buildSignature(List<WatchItem> items) { return WatchNextLogic.buildSignature(items); }
+    public static boolean isContinueWatchingChannelName(String raw) { return WatchNextLogic.isContinueWatchingChannelName(raw); }
+    public static List<WatchItem> rankAndFilter(List<WatchItem> input, int limit, int maxPerApp) { return WatchNextLogic.rankAndFilter(input, limit, maxPerApp); }
+    public static String buildSubtitle(String season, String epNum, String epTitle) { return WatchNextLogic.buildSubtitle(season, epNum, epTitle); }
+    public static int parseLeadingInt(String s) { return WatchNextLogic.parseLeadingInt(s); }
 
-    public static String buildSignature(List<Item> items) {
-        if (items == null || items.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder();
-        for (Item it : items) {
-            sb.append(it.packageName).append('|')
-                    .append(it.title).append('|')
-                    .append(it.subtitle).append('|')
-                    .append(it.posterUri != null ? it.posterUri : "").append('|')
-                    .append(it.intentUri != null ? it.intentUri : "").append('|')
-                    .append(Math.round(it.progress * 100f)).append('|')
-                    .append(it.lastEngagement).append(';');
-        }
-        return sb.toString();
-    }
-
-    public static List<Item> queryWatchNext(Context ctx, Set<String> excludedPkgs, int limit, int maxPerApp) {
+    public static List<WatchItem> queryWatchNext(Context ctx, Set<String> excludedPkgs, int limit, int maxPerApp) {
         return queryWatchNext(ctx, new Prefs(ctx), excludedPkgs, limit, maxPerApp);
     }
 
-    public static List<Item> queryWatchNext(Context ctx, Prefs prefs, Set<String> excludedPkgs, int limit, int maxPerApp) {
-        List<Item> rawCandidates = new ArrayList<>();
+    public static List<WatchItem> queryWatchNext(Context ctx, Prefs prefs, Set<String> excludedPkgs, int limit, int maxPerApp) {
+        List<WatchItem> rawCandidates = new ArrayList<>();
         String[] projection = new String[]{
                 "package_name",
                 "title",
@@ -297,19 +248,13 @@ public class WatchNextHelper {
                 String epTitle = getStr(cursor, "episode_title");
                 String season = getStr(cursor, "season_display_number");
                 String epNum = getStr(cursor, "episode_display_number");
-                String subtitle = "";
-                if (season != null && !season.isEmpty() && epNum != null && !epNum.isEmpty()) {
-                    subtitle = "T" + season + " E" + epNum;
-                    if (epTitle != null && !epTitle.isEmpty()) subtitle += " · " + epTitle;
-                } else if (epTitle != null && !epTitle.isEmpty()) {
-                    subtitle = epTitle;
-                }
+                String subtitle = buildSubtitle(season, epNum, epTitle);
 
                 String thumb = getStr(cursor, "thumbnail_uri");
                 if (thumb == null || thumb.isEmpty()) thumb = getStr(cursor, "poster_art_uri");
                 String intentUri = getStr(cursor, "intent_uri");
 
-                rawCandidates.add(new Item(
+                rawCandidates.add(new WatchItem(
                         pkg, title.trim(), subtitle, thumb, intentUri,
                         progress, lastEng, wnType,
                         parseLeadingInt(season), parseLeadingInt(epNum)));
@@ -325,53 +270,10 @@ public class WatchNextHelper {
         // Also include genuine "Continue Watching / Seguir viendo" preview channels from apps that omit watch_next_program
         appendContinuePreviewChannels(ctx, prefs, excludedPkgs, rawCandidates);
 
-        // Smart ranking BEFORE deduplication so the genuinely newest episode always wins!
-        // 1. Most recently engaged first (strict global recency — never bury today's watch under weeks-old shows!)
-        // 2. If engagement timestamp ties/missing, prefer in-progress CONTINUE (0) then NEXT (1) then NEW (2)
-        // 3. Higher season/episode number tie-breaker for series
-        Collections.sort(rawCandidates, new Comparator<Item>() {
-            @Override
-            public int compare(Item a, Item b) {
-                long ta = Math.max(0L, a.lastEngagement);
-                long tb = Math.max(0L, b.lastEngagement);
-                if (ta != tb) return Long.compare(tb, ta);
-                boolean aProg = a.progress > 0f;
-                boolean bProg = b.progress > 0f;
-                if (aProg != bProg) return aProg ? -1 : 1;
-                int wa = a.watchNextType >= 0 ? a.watchNextType : 9;
-                int wb = b.watchNextType >= 0 ? b.watchNextType : 9;
-                if (wa != wb) return Integer.compare(wa, wb);
-                if (a.seasonNum != b.seasonNum) return Integer.compare(b.seasonNum, a.seasonNum);
-                return Integer.compare(b.episodeNum, a.episodeNum);
-            }
-        });
-
-        // Deduplicate by app + series title, keep strict global recency, and apply per-app anti-spam cap.
-        // Any overflow beyond maxPerApp is held as fallback so if fewer apps exist, slots still fill usefully.
-        List<Item> primary = new ArrayList<>();
-        List<Item> overflow = new ArrayList<>();
-        Set<String> seenKeys = new HashSet<>();
-        Map<String, Integer> perAppCount = new HashMap<>();
-        for (Item item : rawCandidates) {
-            String dedupeKey = item.packageName + "|" + item.title.toLowerCase(Locale.ROOT);
-            if (seenKeys.contains(dedupeKey)) continue;
-            seenKeys.add(dedupeKey);
-
-            int cur = perAppCount.containsKey(item.packageName) ? perAppCount.get(item.packageName) : 0;
-            if (maxPerApp > 0 && cur >= maxPerApp) {
-                overflow.add(item);
-                continue;
-            }
-            perAppCount.put(item.packageName, cur + 1);
-            primary.add(item);
-            if (primary.size() >= limit) break;
-        }
-        for (Item extra : overflow) {
-            if (primary.size() >= limit) break;
-            primary.add(extra);
-        }
-        return primary;
+        return rankAndFilter(rawCandidates, limit, maxPerApp);
     }
+
+
 
     public static void loadThumbnailInto(final Context ctx, final String uriStr, final ImageView target) {
         if (uriStr == null || uriStr.isEmpty()) return;
@@ -453,7 +355,7 @@ public class WatchNextHelper {
      * Launches a Watch Next deep link safely, verifying it resolves to the owning streaming app
      * and clearing stale playback tasks so streaming apps reload cleanly.
      */
-    public static boolean launchItem(Context ctx, Item item) {
+    public static boolean launchItem(Context ctx, WatchItem item) {
         if (item == null) return false;
         PackageManager pm = ctx.getPackageManager();
         if (item.intentUri != null && !item.intentUri.isEmpty()) {
@@ -506,21 +408,6 @@ public class WatchNextHelper {
         return out.toByteArray();
     }
 
-    private static int parseLeadingInt(String s) {
-        if (s == null || s.isEmpty()) return -1;
-        int val = 0;
-        boolean found = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c >= '0' && c <= '9') {
-                found = true;
-                val = val * 10 + (c - '0');
-            } else if (found) {
-                break;
-            }
-        }
-        return found ? val : -1;
-    }
 
     private static String getStr(Cursor c, String col) {
         int i = c.getColumnIndex(col);

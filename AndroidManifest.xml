@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.xhope.tvlauncher"
+    package="com.bmodev.xhtv"
     android:versionCode="2"
     android:versionName="0.2">
 
@@ -61,14 +61,14 @@
         </activity>
 
         <activity
-            android:name=".ArtPreviewActivity"
+            android:name=".dream.ArtPreviewActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|uiMode"
             android:exported="false"
             android:screenOrientation="landscape"
             android:theme="@style/AppTheme" />
 
         <service
-            android:name=".ArtDreamService"
+            android:name=".dream.ArtDreamService"
             android:exported="true"
             android:icon="@drawable/app_icon"
             android:label="@string/dream_name"

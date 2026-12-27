@@ -1,4 +1,4 @@
-package com.xhope.tvlauncher;
+package com.bmodev.xhtv.data;
 
 import android.content.Context;
 import android.content.SharedPreferences;

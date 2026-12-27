@@ -25,14 +25,16 @@ echo "[2/6] Linking resources and manifest..."
   "$BUILD/res.zip"
 
 echo "[3/6] Compiling Java sources..."
+JAVA_SOURCES=$(find "$ROOT/src" -name '*.java' | sort)
 javac -Xlint:-options -source 11 -target 11 \
   -cp "$ANDROID_JAR" \
   -d "$BUILD/classes" \
-  "$BUILD/gen/com/xhope/tvlauncher/R.java" \
-  "$ROOT/src/com/xhope/tvlauncher/"*.java
+  "$BUILD/gen/com/bmodev/xhtv/R.java" \
+  $JAVA_SOURCES
 
 echo "[4/6] Converting bytecode to DEX with d8..."
-"$BT/d8" --lib "$ANDROID_JAR" --min-api 26 --output "$BUILD/dex" $(find "$BUILD/classes" -name '*.class')
+CLASS_FILES=$(find "$BUILD/classes" -name '*.class' | sort)
+"$BT/d8" --lib "$ANDROID_JAR" --min-api 26 --output "$BUILD/dex" $CLASS_FILES
 
 echo "[5/6] Packaging assets and aligning APK..."
 cp "$BUILD/base.apk" "$BUILD/unaligned.apk"
@@ -49,7 +51,7 @@ if [ ! -f "$KS" ]; then
     -storepass android -keypass android \
     -alias androiddebugkey \
     -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=xh-tv,O=xhope,C=EC" >/dev/null 2>&1
+    -dname "CN=xh-tv,O=bmodev,C=EC" >/dev/null 2>&1
 fi
 
 "$BT/apksigner" sign \

@@ -1,4 +1,4 @@
-package com.xhope.tvlauncher;
+package com.bmodev.xhtv.data;
 
 import org.json.JSONObject;
 
@@ -8,7 +8,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-public class WeatherHelper {
+public class WeatherRepository {
 
     public static class Result {
         public final String temp;

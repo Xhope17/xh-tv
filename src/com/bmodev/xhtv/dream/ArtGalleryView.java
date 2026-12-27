@@ -1,4 +1,8 @@
-package com.xhope.tvlauncher;
+package com.bmodev.xhtv.dream;
+
+import com.bmodev.xhtv.data.Prefs;
+import com.bmodev.xhtv.data.WallpaperRepository;
+import com.bmodev.xhtv.ui.UiFactory;
 
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -316,7 +320,7 @@ public class ArtGalleryView extends FrameLayout {
             @Override
             public void run() {
                 final Bitmap bmp = art.isAsset
-                        ? WallpaperHelper.loadAssetBitmap(appCtx, art.source)
+                        ? WallpaperRepository.loadAssetBitmap(appCtx, art.source)
                         : decodeFileSampled(art.source);
                 if (bmp == null || seq != decodeSeq) return;
                 final Placement placement = analyzeBestCorner(bmp);

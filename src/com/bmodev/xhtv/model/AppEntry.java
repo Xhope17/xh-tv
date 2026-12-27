@@ -1,14 +1,16 @@
-package com.xhope.tvlauncher;
+package com.bmodev.xhtv.model;
 
 import android.content.ComponentName;
 import android.graphics.drawable.Drawable;
 
+/**
+ * Represents an installed TV or sideloaded app shown in the bottom bar and app drawer.
+ */
 public class AppEntry {
     public final String label;
     public final String packageName;
     public final ComponentName componentName;
     public final boolean isTvApp;
-    public boolean isPinned;
     public Drawable banner;
     public Drawable icon;
     public int dominantColor;
