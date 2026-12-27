@@ -128,7 +128,15 @@ public class Prefs {
         list.remove(pkg);
         list.add(0, pkg);
         while (list.size() > 8) list.remove(list.size() - 1);
-        sp.edit().putString("recent_apps", joinList(list)).apply();
+        sp.edit()
+                .putString("recent_apps", joinList(list))
+                .putLong("app_open_ts_" + pkg, System.currentTimeMillis())
+                .apply();
+    }
+
+    public long getAppOpenedAt(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return 0L;
+        return sp.getLong("app_open_ts_" + pkg, 0L);
     }
 
     public Set<String> getHiddenApps() {
