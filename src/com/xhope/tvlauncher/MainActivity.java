@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.database.ContentObserver;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -50,6 +51,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
 
@@ -115,10 +118,33 @@ public class MainActivity extends Activity {
     private Dialog drawerDialog = null;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService bgExec = Executors.newSingleThreadExecutor();
     private Runnable pendingPreviewTask = null;
+    private volatile int previewSeq = 0;
+    private volatile int wnQuerySeq = 0;
+    private String lastWatchNextSig = null;
+    private boolean lastModeWasWatchNext = false;
     private boolean previewActive = false;
     private boolean currentDarkClock = false;
     private int currentDateColor = 0xF5FFFFFF;
+
+    private final Runnable debouncedWnRefresh = new Runnable() {
+        @Override
+        public void run() {
+            if (!isFinishing() && !allApps.isEmpty() && prefs.isWatchNextEnabled() && prefs.isShowContinueRow()) {
+                refreshContinueRowAsync(true);
+            }
+        }
+    };
+
+    private final ContentObserver watchNextObserver = new ContentObserver(uiHandler) {
+        @Override
+        public void onChange(boolean selfChange) {
+            uiHandler.removeCallbacks(debouncedWnRefresh);
+            uiHandler.postDelayed(debouncedWnRefresh, 450L);
+        }
+    };
+
     private final Runnable dateTick = new Runnable() {
         @Override
         public void run() {
@@ -150,6 +176,10 @@ public class MainActivity extends Activity {
         filter.addAction(Intent.ACTION_PACKAGE_CHANGED);
         filter.addDataScheme("package");
         registerReceiver(pkgReceiver, filter);
+
+        try {
+            getContentResolver().registerContentObserver(WatchNextHelper.WATCH_NEXT_URI, true, watchNextObserver);
+        } catch (Throwable ignored) {}
     }
 
     @Override
@@ -161,7 +191,10 @@ public class MainActivity extends Activity {
         uiHandler.removeCallbacks(dateTick);
         uiHandler.postDelayed(dateTick, 30000);
         if (!allApps.isEmpty()) {
-            rebuildContinueRow();
+            refreshContinueRowAsync(true);
+            // Secondary silent refresh handles streaming apps that update Watch Next shortly after exit
+            uiHandler.removeCallbacks(debouncedWnRefresh);
+            uiHandler.postDelayed(debouncedWnRefresh, 2500L);
         }
     }
 
@@ -169,12 +202,18 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         uiHandler.removeCallbacks(dateTick);
+        uiHandler.removeCallbacks(debouncedWnRefresh);
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        uiHandler.removeCallbacksAndMessages(null);
+        bgExec.shutdownNow();
         try { unregisterReceiver(pkgReceiver); } catch (Throwable ignored) {}
+        try { getContentResolver().unregisterContentObserver(watchNextObserver); } catch (Throwable ignored) {}
+        try { if (settingsDialogRef != null && settingsDialogRef.isShowing()) settingsDialogRef.dismiss(); } catch (Throwable ignored) {}
+        try { if (drawerDialog != null && drawerDialog.isShowing()) drawerDialog.dismiss(); } catch (Throwable ignored) {}
     }
 
     private void hideSystemBars() {
@@ -228,6 +267,8 @@ public class MainActivity extends Activity {
         heroClockView.setLetterSpacing(-0.025f);
         heroClockView.setTextColor(0xF0FFFFFF);
         heroClockView.setShadowLayer(18f, 0f, 4f, 0x26000000);
+        // Cache the giant gradient/shadow clock as a single GPU texture to avoid per-frame re-rasterization
+        heroClockView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cLp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -294,14 +335,16 @@ public class MainActivity extends Activity {
         final GradientDrawable gearIdleBg = UiFactory.roundRect(0x00000000, UiFactory.dp(this, 16), 0x00000000, 0);
         final GradientDrawable gearFocusBg = UiFactory.roundRect(0x36FFFFFF, UiFactory.dp(this, 16), 0x66FFFFFF, UiFactory.dp(this, 1));
         gearButton.setBackground(gearIdleBg);
+        final Drawable gearIconIdle = UiFactory.makeGearIcon(this, 0xE6FFFFFF, UiFactory.dp(this, 15));
+        final Drawable gearIconFocus = UiFactory.makeGearIcon(this, 0xFFFFFFFF, UiFactory.dp(this, 15));
         final ImageView gearIcon = new ImageView(this);
-        gearIcon.setImageDrawable(UiFactory.makeGearIcon(this, 0xE6FFFFFF, UiFactory.dp(this, 15)));
+        gearIcon.setImageDrawable(gearIconIdle);
         gearButton.addView(gearIcon, new LinearLayout.LayoutParams(UiFactory.dp(this, 15), UiFactory.dp(this, 15)));
         gearButton.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 gearButton.setBackground(hasFocus ? gearFocusBg : gearIdleBg);
-                gearIcon.setImageDrawable(UiFactory.makeGearIcon(MainActivity.this, hasFocus ? 0xFFFFFFFF : 0xE6FFFFFF, UiFactory.dp(MainActivity.this, 15)));
+                gearIcon.setImageDrawable(hasFocus ? gearIconFocus : gearIconIdle);
                 v.animate().alpha(hasFocus ? 1f : 0.42f).scaleX(hasFocus ? 1.12f : 1f).scaleY(hasFocus ? 1.12f : 1f).setDuration(140).start();
             }
         });
@@ -609,6 +652,7 @@ public class MainActivity extends Activity {
 
     private void applyWallpaper() {
         previewActive = false;
+        previewSeq++;
         DisplayMetrics dm = getResources().getDisplayMetrics();
         Drawable d = null;
         Drawable fg = null;
@@ -629,14 +673,27 @@ public class MainActivity extends Activity {
         applyClockAndWeatherConfig(custom ? -1 : prefs.getBgPreset(), custom);
     }
 
-    private void previewScenePreset(int presetVal) {
+    private void previewScenePreset(final int presetVal) {
         previewActive = true;
-        Drawable d = WallpaperHelper.buildPresetDrawable(this, presetVal);
-        Drawable fg = WallpaperHelper.buildDepthForeground(this, presetVal);
-        bgImage.setImageDrawable(d);
-        fgDepthImage.setImageDrawable(fg);
-        dimOverlay.setBackgroundColor(Color.TRANSPARENT);
-        applyClockAndWeatherConfig(presetVal, false);
+        final int seq = ++previewSeq;
+        final Context appCtx = getApplicationContext();
+        bgExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                final Drawable d = WallpaperHelper.buildPresetDrawable(appCtx, presetVal);
+                final Drawable fg = WallpaperHelper.buildDepthForeground(appCtx, presetVal);
+                uiHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (seq != previewSeq || !previewActive) return;
+                        bgImage.setImageDrawable(d);
+                        fgDepthImage.setImageDrawable(fg);
+                        dimOverlay.setBackgroundColor(Color.TRANSPARENT);
+                        applyClockAndWeatherConfig(presetVal, false);
+                    }
+                });
+            }
+        });
     }
 
     private void applyClockAndWeatherConfig() {
@@ -957,7 +1014,14 @@ public class MainActivity extends Activity {
     }
 
     private void rebuildContinueRow() {
+        refreshContinueRowAsync(false);
+    }
+
+    private void refreshContinueRowAsync(final boolean skipIfUnchanged) {
         if (!prefs.isWatchNextEnabled()) {
+            wnQuerySeq++;
+            lastWatchNextSig = null;
+            lastModeWasWatchNext = false;
             cachedWatchItems.clear();
             cachedRecentItems.clear();
             continueRow.removeAllViews();
@@ -968,6 +1032,8 @@ public class MainActivity extends Activity {
             return;
         }
         if (!prefs.isShowContinueRow()) {
+            wnQuerySeq++;
+            lastWatchNextSig = null;
             continueRow.removeAllViews();
             continueSection.setVisibility(View.GONE);
             if (showContinuePill != null) {
@@ -978,32 +1044,63 @@ public class MainActivity extends Activity {
         }
         if (showContinuePill != null) showContinuePill.setVisibility(View.GONE);
 
-        // 1. Try real Android TV Watch Next content first (most recent first, max 2 per app, up to 6 total)
-        cachedWatchItems.clear();
-        cachedWatchItems.addAll(WatchNextHelper.queryWatchNext(this, prefs.getWatchNextExcluded(), 6, 2));
-        if (!cachedWatchItems.isEmpty()) {
-            if (watchWindowStart > Math.max(0, cachedWatchItems.size() - 3)) {
-                watchWindowStart = Math.max(0, cachedWatchItems.size() - 3);
-            }
-            renderWatchNextWindow(-1);
-            return;
-        }
+        final int seq = ++wnQuerySeq;
+        final Set<String> excluded = prefs.getWatchNextExcluded();
+        final Context appCtx = getApplicationContext();
+        bgExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                final List<WatchNextHelper.Item> fresh = WatchNextHelper.queryWatchNext(appCtx, excluded, 6, 2);
+                final String sig = WatchNextHelper.buildSignature(fresh);
+                uiHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (seq != wnQuerySeq || isFinishing()) return;
+                        if (!prefs.isWatchNextEnabled() || !prefs.isShowContinueRow()) return;
 
-        // 2. Fallback: honest, sleek compact "Recientes" quick-access pills (NO fake progress bars!)
-        cachedRecentItems.clear();
-        for (String pkg : prefs.getRecentApps()) {
-            AppEntry e = appByPkg.get(pkg);
-            if (e != null && !cachedRecentItems.contains(e) && cachedRecentItems.size() < 6) cachedRecentItems.add(e);
-        }
-        if (cachedRecentItems.isEmpty()) {
-            continueRow.removeAllViews();
-            continueSection.setVisibility(View.GONE);
-            return;
-        }
-        if (recentWindowStart > Math.max(0, cachedRecentItems.size() - 3)) {
-            recentWindowStart = Math.max(0, cachedRecentItems.size() - 3);
-        }
-        renderRecentWindow(-1);
+                        if (!fresh.isEmpty()) {
+                            if (skipIfUnchanged && lastModeWasWatchNext && sig.equals(lastWatchNextSig)) {
+                                return;
+                            }
+                            int focusedSlot = -1;
+                            View focusedChild = continueRow.getFocusedChild();
+                            if (focusedChild != null) focusedSlot = continueRow.indexOfChild(focusedChild);
+
+                            lastWatchNextSig = sig;
+                            lastModeWasWatchNext = true;
+                            cachedWatchItems.clear();
+                            cachedWatchItems.addAll(fresh);
+                            if (watchWindowStart > Math.max(0, cachedWatchItems.size() - 3)) {
+                                watchWindowStart = Math.max(0, cachedWatchItems.size() - 3);
+                            }
+                            renderWatchNextWindow(focusedSlot);
+                            return;
+                        }
+
+                        // Fallback: honest, sleek compact "Recientes" quick-access pills (NO fake progress bars!)
+                        lastWatchNextSig = "";
+                        lastModeWasWatchNext = false;
+                        cachedWatchItems.clear();
+                        cachedRecentItems.clear();
+                        for (String pkg : prefs.getRecentApps()) {
+                            AppEntry e = appByPkg.get(pkg);
+                            if (e != null && !cachedRecentItems.contains(e) && cachedRecentItems.size() < 6) {
+                                cachedRecentItems.add(e);
+                            }
+                        }
+                        if (cachedRecentItems.isEmpty()) {
+                            continueRow.removeAllViews();
+                            continueSection.setVisibility(View.GONE);
+                            return;
+                        }
+                        if (recentWindowStart > Math.max(0, cachedRecentItems.size() - 3)) {
+                            recentWindowStart = Math.max(0, cachedRecentItems.size() - 3);
+                        }
+                        renderRecentWindow(-1);
+                    }
+                });
+            }
+        });
     }
 
     private void renderWatchNextWindow(final int focusSlot) {
@@ -1159,7 +1256,7 @@ public class MainActivity extends Activity {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 v.animate().scaleX(hasFocus ? 1.045f : 1f).scaleY(hasFocus ? 1.045f : 1f)
-                        .translationZ(hasFocus ? 14f : 0f).setDuration(150).setInterpolator(interp).start();
+                        .setDuration(150).setInterpolator(interp).start();
                 card.setBackground(hasFocus ? focusBg : normalBg);
                 title.setTextColor(hasFocus ? 0xFF10131C : 0xF8FFFFFF);
                 badge.setTextColor(hasFocus ? 0xB810131C : 0xD8FFFFFF);
@@ -1169,7 +1266,13 @@ public class MainActivity extends Activity {
         });
         card.setOnClickListener(new View.OnClickListener() {
             @Override
-            public void onClick(View v) { WatchNextHelper.launchItem(MainActivity.this, item); }
+            public void onClick(View v) {
+                prefs.recordRecentApp(item.packageName);
+                boolean ok = WatchNextHelper.launchItem(MainActivity.this, item);
+                if (!ok) {
+                    Toast.makeText(MainActivity.this, "No se pudo abrir " + (entry != null ? entry.label : item.title), Toast.LENGTH_SHORT).show();
+                }
+            }
         });
         card.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
@@ -1210,7 +1313,13 @@ public class MainActivity extends Activity {
 
         panel.addView(createMenuRow("Continuar viendo", null, new Runnable() {
             @Override
-            public void run() { d.dismiss(); WatchNextHelper.launchItem(MainActivity.this, item); }
+            public void run() {
+                d.dismiss();
+                prefs.recordRecentApp(item.packageName);
+                if (!WatchNextHelper.launchItem(MainActivity.this, item)) {
+                    Toast.makeText(MainActivity.this, "No se pudo abrir " + appName, Toast.LENGTH_SHORT).show();
+                }
+            }
         }));
         panel.addView(createMenuRow("No mostrar " + appName + " aquí", null, new Runnable() {
             @Override
@@ -1291,7 +1400,7 @@ public class MainActivity extends Activity {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 v.animate().scaleX(hasFocus ? 1.045f : 1f).scaleY(hasFocus ? 1.045f : 1f)
-                        .translationZ(hasFocus ? 14f : 0f).setDuration(150).setInterpolator(interp).start();
+                        .setDuration(150).setInterpolator(interp).start();
                 card.setBackground(hasFocus ? focusBg : normalBg);
                 title.setTextColor(hasFocus ? 0xFF10131C : 0xF8FFFFFF);
                 sub.setTextColor(hasFocus ? 0xB810131C : 0xB8FFFFFF);
@@ -1522,7 +1631,6 @@ public class MainActivity extends Activity {
                 float sc = hasFocus ? 1.09f : 1f;
                 v.animate().scaleX(sc).scaleY(sc)
                         .translationY(hasFocus ? lift : 0f)
-                        .translationZ(hasFocus ? 14f : 0f)
                         .setDuration(140).setInterpolator(interp).start();
                 sheen.animate().alpha(hasFocus ? 1f : 0f).setDuration(130).start();
                 outer.setBackground((dockReorderMode && entry.packageName.equals(dockReorderPkg))
@@ -1602,7 +1710,7 @@ public class MainActivity extends Activity {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 v.animate().scaleX(hasFocus ? 1.09f : 1f).scaleY(hasFocus ? 1.09f : 1f)
-                        .translationY(hasFocus ? lift : 0f).translationZ(hasFocus ? 14f : 0f)
+                        .translationY(hasFocus ? lift : 0f)
                         .setDuration(140).setInterpolator(interp).start();
                 outer.setBackground(hasFocus ? focusHalo : normalHalo);
                 tile.setBackground(hasFocus ? focusBg : normalBg);
@@ -1659,14 +1767,16 @@ public class MainActivity extends Activity {
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             startActivity(i);
         } catch (Throwable t) {
-            Intent fallback = getPackageManager().getLeanbackLaunchIntentForPackage(entry.packageName);
-            if (fallback == null) fallback = getPackageManager().getLaunchIntentForPackage(entry.packageName);
-            if (fallback != null) {
-                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(fallback);
-            } else {
-                Toast.makeText(this, "No se pudo abrir " + entry.label, Toast.LENGTH_SHORT).show();
-            }
+            try {
+                Intent fallback = getPackageManager().getLeanbackLaunchIntentForPackage(entry.packageName);
+                if (fallback == null) fallback = getPackageManager().getLaunchIntentForPackage(entry.packageName);
+                if (fallback != null) {
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                    startActivity(fallback);
+                    return;
+                }
+            } catch (Throwable ignored) {}
+            Toast.makeText(this, "No se pudo abrir " + entry.label, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1941,7 +2051,7 @@ public class MainActivity extends Activity {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 v.animate().scaleX(hasFocus ? 1.07f : 1f).scaleY(hasFocus ? 1.07f : 1f)
-                        .translationZ(hasFocus ? 16f : 0f).setDuration(140).setInterpolator(interp).start();
+                        .setDuration(140).setInterpolator(interp).start();
                 outer.setBackground(hasFocus ? fr : nr);
                 sheen.animate().alpha(hasFocus ? 1f : 0f).setDuration(140).start();
                 lbl.setTextColor(hasFocus ? 0xFFFFFFFF : 0xE6FFFFFF);
@@ -1975,103 +2085,9 @@ public class MainActivity extends Activity {
 
     // ==================== DIALOGS & SETTINGS ====================
 
-    private Dialog createGlassDialog(int widthDp) {
-        Dialog d = new Dialog(this);
-        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        Window w = d.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            w.setDimAmount(0.55f);
-            w.setLayout(UiFactory.dp(this, widthDp), ViewGroup.LayoutParams.WRAP_CONTENT);
-            w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        }
-        return d;
-    }
-
-    private LinearLayout createModalPanel(String title, String subtitle) {
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(UiFactory.roundRect(0xEB151822, UiFactory.dp(this, 24), 0x40FFFFFF, UiFactory.dp(this, 1)));
-        panel.setPadding(UiFactory.dp(this, 26), UiFactory.dp(this, 22), UiFactory.dp(this, 26), UiFactory.dp(this, 22));
-
-        TextView t = new TextView(this);
-        t.setText(title);
-        t.setTextColor(0xFFFFFFFF);
-        t.setTextSize(21);
-        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        panel.addView(t);
-
-        if (subtitle != null && !subtitle.isEmpty()) {
-            TextView sub = new TextView(this);
-            sub.setText(subtitle);
-            sub.setTextColor(0xA6FFFFFF);
-            sub.setTextSize(13);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            slp.topMargin = UiFactory.dp(this, 2);
-            slp.bottomMargin = UiFactory.dp(this, 12);
-            panel.addView(sub, slp);
-        }
-        return panel;
-    }
-
-    private View createMenuRow(String label, String value, final Runnable onClick) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setFocusable(true);
-        row.setFocusableInTouchMode(false);
-        row.setBackground(UiFactory.menuRowBg(this));
-        row.setPadding(UiFactory.dp(this, 18), UiFactory.dp(this, 13), UiFactory.dp(this, 18), UiFactory.dp(this, 13));
-
-        final TextView l = new TextView(this);
-        l.setText(label);
-        l.setTextColor(0xF0FFFFFF);
-        l.setTextSize(15);
-        l.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        row.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final TextView v = value != null ? new TextView(this) : null;
-        if (v != null) {
-            v.setText(value);
-            v.setTextColor(0xB3FFFFFF);
-            v.setTextSize(13.5f);
-            v.setGravity(Gravity.END);
-            LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            vlp.leftMargin = UiFactory.dp(this, 18);
-            row.addView(v, vlp);
-        }
-        row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View view, boolean hasFocus) {
-                l.setTextColor(hasFocus ? 0xFF10131A : 0xF0FFFFFF);
-                if (v != null) v.setTextColor(hasFocus ? 0xCC10131A : 0xB3FFFFFF);
-            }
-        });
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) { onClick.run(); }
-        });
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = UiFactory.dp(this, 8);
-        row.setLayoutParams(lp);
-        return row;
-    }
-
-    private void addSectionHeader(LinearLayout parent, String text) {
-        TextView h = new TextView(this);
-        h.setText(text.toUpperCase(Locale.ROOT));
-        h.setTextColor(0x88FFFFFF);
-        h.setTextSize(11);
-        h.setLetterSpacing(0.10f);
-        h.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = UiFactory.dp(this, 10);
-        lp.bottomMargin = UiFactory.dp(this, 6);
-        parent.addView(h, lp);
-    }
-
+    private Dialog createGlassDialog(int widthDp) { return ModalUi.createGlassDialog(this, widthDp); }
+    private LinearLayout createModalPanel(String title, String subtitle) { return ModalUi.createModalPanel(this, title, subtitle); }
+    private View createMenuRow(String label, String value, Runnable onClick) { return ModalUi.createMenuRow(this, label, value, onClick); }
     private void showAppContextMenu(final AppEntry entry, final boolean fromDock) {
         final Dialog d = createGlassDialog(390);
         final List<String> dock = prefs.getDockApps();
@@ -2750,892 +2766,14 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showWallpaperExplorer(final int initialIndex) {
-        if (wallpaperExplorerOverlay != null) {
-            root.removeView(wallpaperExplorerOverlay);
-            wallpaperExplorerOverlay = null;
-        }
-        final int prevPreset = prefs.getBgPreset();
-        final boolean prevCustom = prefs.isUseCustomWallpaper();
-
-        // Hide all Home UI clutter so ONLY pure wallpaper + custom clock + bottom strip remain!
-        bottomStack.setVisibility(View.GONE);
-        if (showContinuePill != null) showContinuePill.setVisibility(View.GONE);
-        if (hiddenBarHandle != null) hiddenBarHandle.setVisibility(View.GONE);
-        gearButton.setVisibility(View.GONE);
-
-        final FrameLayout overlay = new FrameLayout(this);
-        overlay.setClipChildren(false);
-        overlay.setClipToPadding(false);
-        wallpaperExplorerOverlay = overlay;
-
-        LinearLayout bottomBar = new LinearLayout(this);
-        bottomBar.setOrientation(LinearLayout.VERTICAL);
-        bottomBar.setGravity(Gravity.CENTER_HORIZONTAL);
-        bottomBar.setClipChildren(false);
-        bottomBar.setClipToPadding(false);
-
-        final TextView sceneName = new TextView(this);
-        sceneName.setTextColor(0xF5FFFFFF);
-        sceneName.setTextSize(14.5f);
-        sceneName.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        sceneName.setShadowLayer(10f, 0f, 2f, 0xCC000000);
-        LinearLayout.LayoutParams snLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        snLp.bottomMargin = UiFactory.dp(this, 8);
-        bottomBar.addView(sceneName, snLp);
-
-        // Scalable pill container with scroll viewport + left/right overflow indicators
-        final LinearLayout stripShell = new LinearLayout(this);
-        stripShell.setOrientation(LinearLayout.HORIZONTAL);
-        stripShell.setGravity(Gravity.CENTER_VERTICAL);
-        stripShell.setClipChildren(false);
-        stripShell.setClipToPadding(false);
-        stripShell.setPadding(UiFactory.dp(this, 8), UiFactory.dp(this, 8), UiFactory.dp(this, 8), UiFactory.dp(this, 8));
-        stripShell.setBackground(UiFactory.glassPill(0x42101520, 0x2C0A0D16, UiFactory.dp(this, 20), 0x52FFFFFF, UiFactory.dp(this, 1)));
-
-        final TextView leftArrow = new TextView(this);
-        leftArrow.setText("‹");
-        leftArrow.setTextColor(0xF0FFFFFF);
-        leftArrow.setTextSize(22);
-        leftArrow.setGravity(Gravity.CENTER);
-        leftArrow.setWidth(UiFactory.dp(this, 26));
-        leftArrow.setAlpha(0.18f);
-
-        final TextView rightArrow = new TextView(this);
-        rightArrow.setText("›");
-        rightArrow.setTextColor(0xF0FFFFFF);
-        rightArrow.setTextSize(22);
-        rightArrow.setGravity(Gravity.CENTER);
-        rightArrow.setWidth(UiFactory.dp(this, 26));
-        rightArrow.setAlpha(0.18f);
-
-        final HorizontalScrollView hsv = new HorizontalScrollView(this);
-        hsv.setHorizontalScrollBarEnabled(false);
-        hsv.setClipChildren(true);
-        hsv.setClipToPadding(true);
-        UiFactory.applyRoundedClip(hsv, UiFactory.dp(this, 11));
-
-        final LinearLayout strip = new LinearLayout(this);
-        strip.setOrientation(LinearLayout.HORIZONTAL);
-        strip.setGravity(Gravity.CENTER_VERTICAL);
-        strip.setClipChildren(false);
-        strip.setClipToPadding(false);
-        strip.setPadding(UiFactory.dp(this, 6), UiFactory.dp(this, 7), UiFactory.dp(this, 6), UiFactory.dp(this, 5));
-        hsv.addView(strip);
-
-        final Runnable updateArrows = new Runnable() {
-            @Override
-            public void run() {
-                int sx = hsv.getScrollX();
-                int vw = hsv.getWidth();
-                int cw = strip.getWidth();
-                boolean canLeft = sx > UiFactory.dp(MainActivity.this, 6);
-                boolean canRight = (sx + vw) < (cw - UiFactory.dp(MainActivity.this, 6));
-                leftArrow.animate().alpha(canLeft ? 0.95f : 0.16f).setDuration(120).start();
-                rightArrow.animate().alpha(canRight ? 0.95f : 0.16f).setDuration(120).start();
+    private PickerDialogs.Host pickerHost() {
+        return new PickerDialogs.Host() {
+            @Override public void onWallpaperChanged() { applyWallpaper(); }
+            @Override public void onContinueRowChanged() { rebuildContinueRow(); }
+            @Override public void onRequestStoragePermission() {
+                requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE_PERM);
             }
-        };
-        hsv.setOnScrollChangeListener(new View.OnScrollChangeListener() {
-            @Override
-            public void onScrollChange(View v, int scrollX, int scrollY, int oldScrollX, int oldScrollY) {
-                updateArrows.run();
-            }
-        });
-
-        final Runnable closeAndRestore = new Runnable() {
-            @Override
-            public void run() {
-                if (pendingPreviewTask != null) {
-                    uiHandler.removeCallbacks(pendingPreviewTask);
-                    pendingPreviewTask = null;
-                }
-                root.removeView(overlay);
-                wallpaperExplorerOverlay = null;
-                bottomStack.setVisibility(View.VISIBLE);
-                gearButton.setVisibility(View.VISIBLE);
-                if (hiddenBarHandle != null) {
-                    hiddenBarHandle.setVisibility(prefs.isShowDock() ? View.GONE : View.VISIBLE);
-                }
-                if (prevCustom && !prefs.getCustomWallpaperPath().isEmpty()) {
-                    prefs.setCustomWallpaper(prefs.getCustomWallpaperPath());
-                }
-                applyWallpaper();
-                rebuildContinueRow();
-                showSettingsDialog();
-            }
-        };
-
-        final int total = WallpaperHelper.PRESET_NAMES.length;
-        final View[] tiles = new View[total];
-        int tw = UiFactory.dp(this, 70);
-        int th = UiFactory.dp(this, 40);
-        int gap = UiFactory.dp(this, 6);
-        int naturalW = (tw * total) + (gap * (total - 1)) + UiFactory.dp(this, 12);
-        int nineTileW = (tw * 9) + (gap * 8) + UiFactory.dp(this, 12);
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        int maxViewportW = Math.min(dm.widthPixels - UiFactory.dp(this, 160), nineTileW);
-        int viewportW = Math.min(naturalW, maxViewportW);
-        final boolean scrollable = naturalW > maxViewportW;
-
-        for (int i = 0; i < total; i++) {
-            final int idx = i;
-            final int presetVal = (i == 0) ? Prefs.BG_HERO_ALPINE : i;
-            final boolean isSaved = !prevCustom && WallpaperHelper.normalizePreset(prevPreset) == idx;
-            final FrameLayout outer = new FrameLayout(this);
-            outer.setFocusable(true);
-            outer.setFocusableInTouchMode(false);
-            outer.setPadding(UiFactory.dp(this, 3), UiFactory.dp(this, 3), UiFactory.dp(this, 3), UiFactory.dp(this, 3));
-            final GradientDrawable idleRim = UiFactory.roundRect(0x00000000, UiFactory.dp(this, 12), isSaved ? 0x88FFFFFF : 0x26FFFFFF, UiFactory.dp(this, 1));
-            final GradientDrawable focRim = UiFactory.roundRect(0x1EFFFFFF, UiFactory.dp(this, 12), 0xFFFFFFFF, UiFactory.dp(this, 2));
-            outer.setBackground(idleRim);
-
-            FrameLayout inner = new FrameLayout(this);
-            UiFactory.applyRoundedClip(inner, UiFactory.dp(this, 9));
-            ImageView iv = new ImageView(this);
-            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            iv.setImageDrawable(WallpaperHelper.buildSwatchDrawable(this, presetVal));
-            inner.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            outer.addView(inner, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-            outer.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-                @Override
-                public void onFocusChange(View v, boolean hasFocus) {
-                    v.animate().scaleX(hasFocus ? 1.07f : 1f).scaleY(hasFocus ? 1.07f : 1f)
-                            .translationY(hasFocus ? -UiFactory.dp(MainActivity.this, 2) : 0f).setDuration(130).start();
-                    outer.setBackground(hasFocus ? focRim : idleRim);
-                    if (hasFocus) {
-                        String hint = scrollable ? ((idx + 1) + "/" + total + "  ·  ") : "";
-                        sceneName.setText(hint + WallpaperHelper.PRESET_NAMES[idx] + "   ·   OK: aplicar   ·   Atrás: cancelar");
-                        if (scrollable) {
-                            int targetX = (v.getLeft() + v.getWidth() / 2) - (hsv.getWidth() / 2);
-                            hsv.smoothScrollTo(Math.max(0, targetX), 0);
-                        }
-                        if (pendingPreviewTask != null) uiHandler.removeCallbacks(pendingPreviewTask);
-                        pendingPreviewTask = new Runnable() {
-                            @Override
-                            public void run() { previewScenePreset(presetVal); }
-                        };
-                        uiHandler.postDelayed(pendingPreviewTask, 80);
-                    }
-                }
-            });
-            outer.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (pendingPreviewTask != null) {
-                        uiHandler.removeCallbacks(pendingPreviewTask);
-                        pendingPreviewTask = null;
-                    }
-                    prefs.setBgPreset(presetVal);
-                    root.removeView(overlay);
-                    wallpaperExplorerOverlay = null;
-                    bottomStack.setVisibility(View.VISIBLE);
-                    gearButton.setVisibility(View.VISIBLE);
-                    if (hiddenBarHandle != null) {
-                        hiddenBarHandle.setVisibility(prefs.isShowDock() ? View.GONE : View.VISIBLE);
-                    }
-                    applyWallpaper();
-                    rebuildContinueRow();
-                    Toast.makeText(MainActivity.this, "Fondo aplicado: " + WallpaperHelper.PRESET_NAMES[idx], Toast.LENGTH_SHORT).show();
-                    if (!prefs.isShowDock() && idleFocusAnchor != null) {
-                        idleFocusAnchor.post(new Runnable() {
-                            @Override
-                            public void run() { idleFocusAnchor.requestFocus(); }
-                        });
-                    }
-                }
-            });
-            outer.setOnKeyListener(new View.OnKeyListener() {
-                @Override
-                public boolean onKey(View v, int keyCode, KeyEvent event) {
-                    if (event.getAction() == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_BACK) {
-                        closeAndRestore.run();
-                        return true;
-                    }
-                    return false;
-                }
-            });
-
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(tw, th);
-            if (i < total - 1) tlp.rightMargin = gap;
-            strip.addView(outer, tlp);
-            tiles[i] = outer;
-        }
-
-        if (scrollable) stripShell.addView(leftArrow);
-        stripShell.addView(hsv, new LinearLayout.LayoutParams(viewportW, ViewGroup.LayoutParams.WRAP_CONTENT));
-        if (scrollable) stripShell.addView(rightArrow);
-        bottomBar.addView(stripShell, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        FrameLayout.LayoutParams bbLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bbLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        bbLp.bottomMargin = UiFactory.dp(this, 24);
-        overlay.addView(bottomBar, bbLp);
-
-        root.addView(overlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        final int start = Math.max(0, Math.min(total - 1, initialIndex));
-        tiles[start].post(new Runnable() {
-            @Override
-            public void run() {
-                tiles[start].requestFocus();
-                updateArrows.run();
-            }
-        });
-    }
-
-    private boolean focusFirstControlInList(ViewGroup group) {
-        if (group == null) return false;
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            if (child.getVisibility() != View.VISIBLE) continue;
-            if (child.isFocusable()) {
-                child.requestFocus();
-                return true;
-            }
-            if (child instanceof ViewGroup && focusFirstControlInList((ViewGroup) child)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private View createMoreWallpapersTile(int extraCount, final Runnable onPick) {
-        final FrameLayout outer = new FrameLayout(this);
-        outer.setFocusable(true);
-        outer.setFocusableInTouchMode(false);
-        outer.setPadding(UiFactory.dp(this, 3), UiFactory.dp(this, 3), UiFactory.dp(this, 3), UiFactory.dp(this, 3));
-        final float outerR = UiFactory.dp(this, 13);
-        final float innerR = UiFactory.dp(this, 10);
-        final GradientDrawable normalRim = UiFactory.roundRect(0x00000000, outerR, 0x38FFFFFF, UiFactory.dp(this, 1));
-        final GradientDrawable focusRim = UiFactory.roundRect(0x1AFFFFFF, outerR, 0xEEFFFFFF, UiFactory.dp(this, 1.5f));
-        outer.setBackground(normalRim);
-
-        LinearLayout inner = new LinearLayout(this);
-        inner.setOrientation(LinearLayout.VERTICAL);
-        inner.setGravity(Gravity.CENTER);
-        inner.setBackground(UiFactory.roundRect(0x28FFFFFF, innerR, 0, 0));
-
-        TextView count = new TextView(this);
-        count.setText("+" + extraCount + " más");
-        count.setTextColor(0xF2FFFFFF);
-        count.setTextSize(12);
-        count.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        inner.addView(count);
-
-        TextView sub = new TextView(this);
-        sub.setText("Ver todos ›");
-        sub.setTextColor(0xB8FFFFFF);
-        sub.setTextSize(9.5f);
-        inner.addView(sub);
-
-        outer.addView(inner, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        outer.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View v, boolean hasFocus) {
-                v.animate().scaleX(hasFocus ? 1.07f : 1f).scaleY(hasFocus ? 1.07f : 1f).setDuration(110).start();
-                outer.setBackground(hasFocus ? focusRim : normalRim);
-            }
-        });
-        outer.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) { onPick.run(); }
-        });
-        return outer;
-    }
-
-    private View createWallpaperSwatch(int presetIdx, final boolean selected, final Runnable onPick) {
-        final FrameLayout outer = new FrameLayout(this);
-        outer.setFocusable(true);
-        outer.setFocusableInTouchMode(false);
-        outer.setClipChildren(false);
-        outer.setClipToPadding(false);
-
-        final int pad = UiFactory.dp(this, 3);
-        final float outerR = UiFactory.dp(this, 13);
-        final float innerR = UiFactory.dp(this, 10);
-
-        final GradientDrawable normalRim = UiFactory.roundRect(
-                0x00000000, outerR, selected ? 0x66FFFFFF : 0x22FFFFFF, UiFactory.dp(this, 1));
-        final GradientDrawable focusRim = UiFactory.roundRect(
-                0x1AFFFFFF, outerR, 0xEEFFFFFF, UiFactory.dp(this, 1.5f));
-
-        outer.setBackground(normalRim);
-        outer.setPadding(pad, pad, pad, pad);
-
-        FrameLayout inner = new FrameLayout(this);
-        UiFactory.applyRoundedClip(inner, innerR);
-
-        ImageView iv = new ImageView(this);
-        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        iv.setImageDrawable(WallpaperHelper.buildSwatchDrawable(this, presetIdx == 0 ? Prefs.BG_HERO_ALPINE : presetIdx));
-        inner.addView(iv, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // Subtle active dot badge in bottom-right corner instead of harsh thick white frame
-        if (selected) {
-            View dotOuter = new View(this);
-            dotOuter.setBackground(UiFactory.roundRect(0xD9000000, UiFactory.dp(this, 6), 0xEEFFFFFF, UiFactory.dp(this, 1.5f)));
-            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(UiFactory.dp(this, 10), UiFactory.dp(this, 10));
-            dlp.gravity = Gravity.BOTTOM | Gravity.END;
-            dlp.bottomMargin = UiFactory.dp(this, 5);
-            dlp.rightMargin = UiFactory.dp(this, 5);
-            inner.addView(dotOuter, dlp);
-        }
-
-        outer.addView(inner, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        outer.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View v, boolean hasFocus) {
-                v.animate().scaleX(hasFocus ? 1.07f : 1f).scaleY(hasFocus ? 1.07f : 1f).setDuration(110).start();
-                outer.setBackground(hasFocus ? focusRim : normalRim);
-            }
-        });
-        outer.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) { onPick.run(); }
-        });
-        return outer;
-    }
-
-    private void showArtworkPickerDialog() {
-        final Dialog d = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen);
-        FrameLayout backdrop = new FrameLayout(this);
-        backdrop.setBackgroundColor(0xA605070E);
-
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(UiFactory.glassPill(0xF0121622, 0xF20C0F18, UiFactory.dp(this, 24), 0x48FFFFFF, UiFactory.dp(this, 1)));
-        UiFactory.applyRoundedClip(panel, UiFactory.dp(this, 24));
-        panel.setPadding(UiFactory.dp(this, 28), UiFactory.dp(this, 24), UiFactory.dp(this, 28), UiFactory.dp(this, 22));
-        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(UiFactory.dp(this, 780), UiFactory.dp(this, 450));
-        plp.gravity = Gravity.CENTER;
-        backdrop.addView(panel, plp);
-
-        TextView title = new TextView(this);
-        title.setText("Obras y favoritas");
-        title.setTextColor(0xFFFFFFFF);
-        title.setTextSize(21);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        panel.addView(title);
-
-        TextView sub = new TextView(this);
-        sub.setText("OK: marcar/quitar favorita  ·  Mantén OK: fijar como obra única");
-        sub.setTextColor(0x99FFFFFF);
-        sub.setTextSize(12.5f);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = UiFactory.dp(this, 2);
-        slp.bottomMargin = UiFactory.dp(this, 14);
-        panel.addView(sub, slp);
-
-        ScrollView sv = new ScrollView(this);
-        sv.setVerticalScrollBarEnabled(false);
-        final LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        sv.addView(list);
-        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        final List<ArtGalleryView.Artwork> catalog = ArtGalleryView.buildCatalog(this);
-        final Runnable[] refresh = new Runnable[1];
-        refresh[0] = new Runnable() {
-            @Override
-            public void run() {
-                int focusIdx = -1;
-                View focused = list.getFocusedChild();
-                if (focused != null) focusIdx = list.indexOfChild(focused);
-                list.removeAllViews();
-
-                Set<String> favs = prefs.getArtFavorites();
-                String fixedSrc = prefs.getArtFixedSource();
-                int mode = prefs.getArtMode();
-
-                for (final ArtGalleryView.Artwork art : catalog) {
-                    final boolean isFav = favs.contains(art.source);
-                    final boolean isFixed = (mode == Prefs.ART_MODE_SINGLE) && art.source.equals(fixedSrc);
-
-                    final LinearLayout row = new LinearLayout(MainActivity.this);
-                    row.setOrientation(LinearLayout.HORIZONTAL);
-                    row.setGravity(Gravity.CENTER_VERTICAL);
-                    row.setFocusable(true);
-                    row.setFocusableInTouchMode(false);
-                    row.setBackground(UiFactory.menuRowBg(MainActivity.this));
-                    row.setPadding(UiFactory.dp(MainActivity.this, 10), UiFactory.dp(MainActivity.this, 9), UiFactory.dp(MainActivity.this, 16), UiFactory.dp(MainActivity.this, 9));
-
-                    FrameLayout thumb = new FrameLayout(MainActivity.this);
-                    thumb.setLayoutParams(new LinearLayout.LayoutParams(UiFactory.dp(MainActivity.this, 96), UiFactory.dp(MainActivity.this, 54)));
-                    UiFactory.applyRoundedClip(thumb, UiFactory.dp(MainActivity.this, 9));
-                    ImageView iv = new ImageView(MainActivity.this);
-                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    Drawable td = ArtGalleryView.buildArtThumb(MainActivity.this, art);
-                    if (td != null) iv.setImageDrawable(td);
-                    thumb.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                    row.addView(thumb);
-
-                    LinearLayout meta = new LinearLayout(MainActivity.this);
-                    meta.setOrientation(LinearLayout.VERTICAL);
-                    LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                    mlp.leftMargin = UiFactory.dp(MainActivity.this, 14);
-                    final TextView tvTitle = new TextView(MainActivity.this);
-                    tvTitle.setText(art.title);
-                    tvTitle.setTextColor(0xF5FFFFFF);
-                    tvTitle.setTextSize(15);
-                    tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                    meta.addView(tvTitle);
-                    final TextView tvSub = new TextView(MainActivity.this);
-                    tvSub.setText(art.subtitle);
-                    tvSub.setTextColor(0xA6FFFFFF);
-                    tvSub.setTextSize(12);
-                    meta.addView(tvSub);
-                    row.addView(meta, mlp);
-
-                    final TextView badge = new TextView(MainActivity.this);
-                    badge.setTextSize(10.5f);
-                    badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                    badge.setPadding(UiFactory.dp(MainActivity.this, 10), UiFactory.dp(MainActivity.this, 4), UiFactory.dp(MainActivity.this, 10), UiFactory.dp(MainActivity.this, 4));
-                    if (isFixed) {
-                        badge.setText("FIJA");
-                        badge.setTextColor(0xFF10131C);
-                        badge.setBackground(UiFactory.roundRect(0xFFFFD666, UiFactory.dp(MainActivity.this, 10), 0, 0));
-                    } else if (isFav) {
-                        badge.setText("FAVORITA");
-                        badge.setTextColor(0xFF10131C);
-                        badge.setBackground(UiFactory.roundRect(0xF0FFFFFF, UiFactory.dp(MainActivity.this, 10), 0, 0));
-                    } else {
-                        badge.setText("AÑADIR");
-                        badge.setTextColor(0xB8FFFFFF);
-                        badge.setBackground(UiFactory.roundRect(0x22FFFFFF, UiFactory.dp(MainActivity.this, 10), 0, 0));
-                    }
-                    row.addView(badge);
-
-                    row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-                        @Override
-                        public void onFocusChange(View v, boolean hasFocus) {
-                            tvTitle.setTextColor(hasFocus ? 0xFF10131C : 0xF5FFFFFF);
-                            tvSub.setTextColor(hasFocus ? 0xB810131C : 0xA6FFFFFF);
-                            if (!isFixed && !isFav) {
-                                badge.setTextColor(hasFocus ? 0xFF10131C : 0xB8FFFFFF);
-                                badge.setBackground(UiFactory.roundRect(hasFocus ? 0x1A000000 : 0x22FFFFFF, UiFactory.dp(MainActivity.this, 10), 0, 0));
-                            }
-                        }
-                    });
-                    row.setOnClickListener(new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            Set<String> f = prefs.getArtFavorites();
-                            if (f.contains(art.source)) f.remove(art.source);
-                            else f.add(art.source);
-                            prefs.setArtFavorites(f);
-                            refresh[0].run();
-                        }
-                    });
-                    row.setOnLongClickListener(new View.OnLongClickListener() {
-                        @Override
-                        public boolean onLongClick(View v) {
-                            prefs.setArtFixedSource(art.source);
-                            prefs.setArtMode(Prefs.ART_MODE_SINGLE);
-                            Toast.makeText(MainActivity.this, "Obra fija: " + art.title, Toast.LENGTH_SHORT).show();
-                            refresh[0].run();
-                            return true;
-                        }
-                    });
-
-                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    rlp.bottomMargin = UiFactory.dp(MainActivity.this, 9);
-                    list.addView(row, rlp);
-                }
-
-                if (focusIdx >= 0 && focusIdx < list.getChildCount()) {
-                    list.getChildAt(focusIdx).requestFocus();
-                }
-            }
-        };
-
-        refresh[0].run();
-        d.setContentView(backdrop);
-        d.show();
-        if (list.getChildCount() > 0) list.getChildAt(0).requestFocus();
-    }
-
-    private void showAppIconListDialog(String titleText, String subtitleText, String emptyText,
-                                       String badgeLabel, final Set<String> pkgs,
-                                       final AppPkgAction onRestore, final Runnable onReopen) {
-        final Dialog d = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen);
-        FrameLayout backdrop = new FrameLayout(this);
-        backdrop.setBackgroundColor(0xA605070E);
-        backdrop.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) { d.dismiss(); }
-        });
-
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(UiFactory.glassPill(0xF0121622, 0xF20C0F18, UiFactory.dp(this, 24), 0x48FFFFFF, UiFactory.dp(this, 1)));
-        UiFactory.applyRoundedClip(panel, UiFactory.dp(this, 24));
-        panel.setPadding(UiFactory.dp(this, 28), UiFactory.dp(this, 24), UiFactory.dp(this, 28), UiFactory.dp(this, 22));
-        panel.setClickable(true);
-        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(UiFactory.dp(this, 620), UiFactory.dp(this, 410));
-        plp.gravity = Gravity.CENTER;
-        backdrop.addView(panel, plp);
-
-        TextView title = new TextView(this);
-        title.setText(titleText);
-        title.setTextColor(0xFFFFFFFF);
-        title.setTextSize(21);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        panel.addView(title);
-
-        TextView sub = new TextView(this);
-        sub.setText(subtitleText);
-        sub.setTextColor(0x99FFFFFF);
-        sub.setTextSize(12.5f);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = UiFactory.dp(this, 2);
-        slp.bottomMargin = UiFactory.dp(this, 16);
-        panel.addView(sub, slp);
-
-        ScrollView sv = new ScrollView(this);
-        sv.setVerticalScrollBarEnabled(false);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(UiFactory.dp(this, 2), UiFactory.dp(this, 2), UiFactory.dp(this, 2), UiFactory.dp(this, 4));
-
-        if (pkgs.isEmpty()) {
-            LinearLayout emptyBox = new LinearLayout(this);
-            emptyBox.setOrientation(LinearLayout.VERTICAL);
-            emptyBox.setGravity(Gravity.CENTER);
-            emptyBox.setPadding(UiFactory.dp(this, 20), UiFactory.dp(this, 56), UiFactory.dp(this, 20), UiFactory.dp(this, 56));
-            TextView tv = new TextView(this);
-            tv.setText(emptyText);
-            tv.setTextColor(0xB8FFFFFF);
-            tv.setTextSize(15);
-            tv.setGravity(Gravity.CENTER);
-            emptyBox.addView(tv);
-            list.addView(emptyBox);
-        } else {
-            PackageManager pm = getPackageManager();
-            List<String> sorted = new ArrayList<>(pkgs);
-            Collections.sort(sorted);
-            for (final String pkg : sorted) {
-                AppEntry e = appByPkg.get(pkg);
-                String name = e != null ? e.label : pkg;
-                Drawable icon = e != null ? e.icon : null;
-                if (icon == null) {
-                    try {
-                        android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
-                        name = safeLabel(pm.getApplicationLabel(ai), pkg);
-                        icon = pm.getApplicationIcon(ai);
-                    } catch (Throwable ignored) {}
-                }
-                int domColor = e != null ? e.dominantColor : UiFactory.extractDominantColor(icon);
-
-                final LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setFocusable(true);
-                row.setFocusableInTouchMode(false);
-                row.setBackground(UiFactory.menuRowBg(this));
-                row.setPadding(UiFactory.dp(this, 12), UiFactory.dp(this, 10), UiFactory.dp(this, 16), UiFactory.dp(this, 10));
-
-                FrameLayout iconBox = new FrameLayout(this);
-                iconBox.setLayoutParams(new LinearLayout.LayoutParams(UiFactory.dp(this, 42), UiFactory.dp(this, 42)));
-                UiFactory.applyRoundedClip(iconBox, UiFactory.dp(this, 11));
-                iconBox.setBackground(UiFactory.cardBackdrop(domColor));
-                if (icon != null) {
-                    ImageView iv = new ImageView(this);
-                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    iv.setImageDrawable(icon);
-                    iconBox.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                }
-                row.addView(iconBox);
-
-                LinearLayout meta = new LinearLayout(this);
-                meta.setOrientation(LinearLayout.VERTICAL);
-                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                mlp.leftMargin = UiFactory.dp(this, 14);
-                mlp.rightMargin = UiFactory.dp(this, 12);
-
-                final TextView tvName = new TextView(this);
-                tvName.setText(name);
-                tvName.setTextColor(0xF5FFFFFF);
-                tvName.setTextSize(15);
-                tvName.setSingleLine(true);
-                tvName.setEllipsize(TextUtils.TruncateAt.END);
-                tvName.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                meta.addView(tvName);
-
-                final TextView tvPkg = new TextView(this);
-                tvPkg.setText(pkg);
-                tvPkg.setTextColor(0x80FFFFFF);
-                tvPkg.setTextSize(11);
-                tvPkg.setSingleLine(true);
-                tvPkg.setEllipsize(TextUtils.TruncateAt.END);
-                meta.addView(tvPkg);
-                row.addView(meta, mlp);
-
-                final TextView pill = new TextView(this);
-                pill.setText(badgeLabel);
-                pill.setTextSize(10.5f);
-                pill.setLetterSpacing(0.05f);
-                pill.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                pill.setPadding(UiFactory.dp(this, 12), UiFactory.dp(this, 5), UiFactory.dp(this, 12), UiFactory.dp(this, 5));
-                pill.setTextColor(0xE6FFFFFF);
-                pill.setBackground(UiFactory.roundRect(0x28FFFFFF, UiFactory.dp(this, 11), 0x38FFFFFF, UiFactory.dp(this, 1)));
-                row.addView(pill);
-
-                row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-                    @Override
-                    public void onFocusChange(View v, boolean hasFocus) {
-                        tvName.setTextColor(hasFocus ? 0xFF10131C : 0xF5FFFFFF);
-                        tvPkg.setTextColor(hasFocus ? 0x9910131C : 0x80FFFFFF);
-                        pill.setTextColor(hasFocus ? 0xFFFFFFFF : 0xE6FFFFFF);
-                        pill.setBackground(UiFactory.roundRect(hasFocus ? 0xFF141822 : 0x28FFFFFF, UiFactory.dp(MainActivity.this, 11), 0x38FFFFFF, hasFocus ? 0 : UiFactory.dp(MainActivity.this, 1)));
-                    }
-                });
-                row.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        onRestore.apply(pkg);
-                        d.dismiss();
-                        onReopen.run();
-                    }
-                });
-
-                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rlp.bottomMargin = UiFactory.dp(this, 9);
-                list.addView(row, rlp);
-            }
-        }
-
-        sv.addView(list);
-        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        d.setContentView(backdrop);
-        d.show();
-        if (list.getChildCount() > 0 && list.getChildAt(0).isFocusable()) {
-            list.getChildAt(0).requestFocus();
-        }
-    }
-
-    private interface AppPkgAction {
-        void apply(String pkg);
-    }
-
-    private void showWatchNextExcludedDialog() {
-        showAppIconListDialog(
-                "Excluidas de Seguir viendo",
-                "Pulsa OK en una app para volver a mostrar su contenido",
-                "No tienes ninguna app excluida.",
-                "INCLUIR",
-                prefs.getWatchNextExcluded(),
-                new AppPkgAction() {
-                    @Override
-                    public void apply(String pkg) {
-                        Set<String> updated = prefs.getWatchNextExcluded();
-                        updated.remove(pkg);
-                        prefs.setWatchNextExcluded(updated);
-                        rebuildContinueRow();
-                    }
-                },
-                new Runnable() {
-                    @Override
-                    public void run() { showWatchNextExcludedDialog(); }
-                });
-    }
-
-    private View createSettingsToggleRow(String label, boolean on, final Runnable onToggle) {
-        LinearLayout row = createBaseSettingsRow(label);
-        final TextView pill = new TextView(this);
-        pill.setText(on ? "ACTIVADO" : "DESACTIVADO");
-        pill.setTextSize(10.5f);
-        pill.setLetterSpacing(0.05f);
-        pill.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        pill.setPadding(UiFactory.dp(this, 12), UiFactory.dp(this, 5), UiFactory.dp(this, 12), UiFactory.dp(this, 5));
-        pill.setTextColor(on ? 0xFF0E141C : 0xCCFFFFFF);
-        pill.setBackground(UiFactory.roundRect(on ? 0xF0FFFFFF : 0x26FFFFFF, UiFactory.dp(this, 12), 0, 0));
-        row.addView(pill);
-
-        final TextView lbl = (TextView) row.getChildAt(0);
-        final boolean isOn = on;
-        row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View view, boolean hasFocus) {
-                lbl.setTextColor(hasFocus ? 0xFF10131C : 0xF2FFFFFF);
-                if (hasFocus) {
-                    pill.setTextColor(isOn ? 0xFFFFFFFF : 0xFF282E3A);
-                    pill.setBackground(UiFactory.roundRect(isOn ? 0xFF141822 : 0x1A000000, UiFactory.dp(MainActivity.this, 12), 0, 0));
-                } else {
-                    pill.setTextColor(isOn ? 0xFF0E141C : 0xCCFFFFFF);
-                    pill.setBackground(UiFactory.roundRect(isOn ? 0xF0FFFFFF : 0x26FFFFFF, UiFactory.dp(MainActivity.this, 12), 0, 0));
-                }
-            }
-        });
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) { onToggle.run(); }
-        });
-        return row;
-    }
-
-    private View createSettingsChipRow(String label, String value, final Runnable onPrev, final Runnable onNext) {
-        final LinearLayout row = createBaseSettingsRow(label);
-        final TextView chip = new TextView(this);
-        chip.setText("‹  " + value + "  ›");
-        chip.setTextSize(12.5f);
-        chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        chip.setPadding(UiFactory.dp(this, 12), UiFactory.dp(this, 5), UiFactory.dp(this, 12), UiFactory.dp(this, 5));
-        row.addView(chip);
-
-        final TextView lbl = (TextView) row.getChildAt(0);
-        final Runnable refreshStyle = new Runnable() {
-            @Override
-            public void run() {
-                boolean hasFocus = row.hasFocus();
-                lbl.setTextColor(hasFocus ? 0xFF10131C : 0xF2FFFFFF);
-                if (hasFocus && settingsChipEditing) {
-                    chip.setTextColor(0xFFFFFFFF);
-                    chip.setBackground(UiFactory.roundRect(0xFF141822, UiFactory.dp(MainActivity.this, 11), 0xFF141822, 0));
-                } else if (hasFocus) {
-                    chip.setTextColor(0xFF10131C);
-                    chip.setBackground(UiFactory.roundRect(0x18000000, UiFactory.dp(MainActivity.this, 11), 0x22000000, UiFactory.dp(MainActivity.this, 1)));
-                } else {
-                    chip.setTextColor(0xE6FFFFFF);
-                    chip.setBackground(UiFactory.roundRect(0x22FFFFFF, UiFactory.dp(MainActivity.this, 11), 0x2AFFFFFF, UiFactory.dp(MainActivity.this, 1)));
-                }
-            }
-        };
-        row.setTag(refreshStyle);
-        refreshStyle.run();
-
-        row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View view, boolean hasFocus) {
-                refreshStyle.run();
-            }
-        });
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                settingsChipEditing = !settingsChipEditing;
-                refreshStyle.run();
-            }
-        });
-        row.setOnKeyListener(new View.OnKeyListener() {
-            @Override
-            public boolean onKey(View view, int keyCode, KeyEvent event) {
-                if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-                if (settingsChipEditing) {
-                    if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) { onNext.run(); return true; }
-                    if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) { onPrev.run(); return true; }
-                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                        settingsChipEditing = false;
-                        refreshStyle.run();
-                        return false;
-                    }
-                } else {
-                    if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                        settingsChipEditing = true;
-                        onNext.run();
-                        return true;
-                    }
-                }
-                return false;
-            }
-        });
-        return row;
-    }
-
-    private View createSettingsActionRow(String label, String actionLabel, final Runnable onClick) {
-        LinearLayout row = createBaseSettingsRow(label);
-        final TextView act = new TextView(this);
-        act.setText(actionLabel + "  ›");
-        act.setTextSize(13f);
-        act.setTextColor(0xB8FFFFFF);
-        row.addView(act);
-
-        final TextView lbl = (TextView) row.getChildAt(0);
-        row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View view, boolean hasFocus) {
-                lbl.setTextColor(hasFocus ? 0xFF10131C : 0xF2FFFFFF);
-                act.setTextColor(hasFocus ? 0xCC10131C : 0xB8FFFFFF);
-            }
-        });
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) { onClick.run(); }
-        });
-        return row;
-    }
-
-    private LinearLayout createBaseSettingsRow(String label) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setFocusable(true);
-        row.setFocusableInTouchMode(false);
-        row.setBackground(UiFactory.menuRowBg(this));
-        row.setPadding(UiFactory.dp(this, 16), UiFactory.dp(this, 12), UiFactory.dp(this, 16), UiFactory.dp(this, 12));
-
-        TextView l = new TextView(this);
-        l.setText(label);
-        l.setTextColor(0xF2FFFFFF);
-        l.setTextSize(14.5f);
-        l.setSingleLine(true);
-        l.setEllipsize(TextUtils.TruncateAt.END);
-        l.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        llp.rightMargin = UiFactory.dp(this, 14);
-        row.addView(l, llp);
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = UiFactory.dp(this, 9);
-        row.setLayoutParams(lp);
-        return row;
-    }
-
-    private void showHiddenAppsDialog() {
-        showAppIconListDialog(
-                "Apps ocultas",
-                "Pulsa OK en una app para restaurarla en el inicio",
-                "No tienes ninguna app oculta.",
-                "MOSTRAR",
-                prefs.getHiddenApps(),
-                new AppPkgAction() {
-                    @Override
-                    public void apply(String pkg) {
-                        Set<String> h = prefs.getHiddenApps();
-                        h.remove(pkg);
-                        prefs.setHiddenApps(h);
-                    }
-                },
-                new Runnable() {
-                    @Override
-                    public void run() { showHiddenAppsDialog(); }
-                });
-    }
-
-    private void showWallpaperPickerDialog() {
-        if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE_PERM);
-        }
-        final Dialog d = createGlassDialog(500);
-        LinearLayout panel = createModalPanel("Elegir imagen de fondo", "Copia imágenes a /sdcard/Pictures/Launcher");
-        ScrollView sv = new ScrollView(this);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-
-        list.addView(createMenuRow("Volver a Lago Alpino (predeterminado)", null, new Runnable() {
-            @Override
-            public void run() { prefs.setBgPreset(Prefs.BG_HERO_ALPINE); applyWallpaper(); d.dismiss(); }
-        }));
-        list.addView(createMenuRow("Abrir explorador de archivos", "Elegir foto", new Runnable() {
-            @Override
-            public void run() {
-                d.dismiss();
+            @Override public void onLaunchImagePicker() {
                 try {
                     Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -3645,27 +2783,69 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, "No hay explorador instalado en la TV", Toast.LENGTH_SHORT).show();
                 }
             }
-        }));
-
-        List<File> files = WallpaperHelper.findLocalImages(this);
-        if (!files.isEmpty()) {
-            addSectionHeader(list, "Imágenes en la TV");
-            for (final File f : files) {
-                list.addView(createMenuRow(f.getName(), f.getParentFile() != null ? f.getParentFile().getName() : "", new Runnable() {
-                    @Override
-                    public void run() {
-                        prefs.setCustomWallpaper(f.getAbsolutePath());
-                        applyWallpaper();
-                        d.dismiss();
-                    }
-                }));
-            }
-        }
-        sv.addView(list);
-        panel.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiFactory.dp(this, 360)));
-        d.setContentView(panel);
-        d.show();
+        };
     }
+
+    private void showWallpaperExplorer(int initialIndex) {
+        if (wallpaperExplorerOverlay != null) {
+            root.removeView(wallpaperExplorerOverlay);
+            wallpaperExplorerOverlay = null;
+        }
+        wallpaperExplorerOverlay = WallpaperExplorer.show(this, root, prefs, uiHandler, initialIndex, new WallpaperExplorer.Host() {
+            @Override
+            public void onPreviewPreset(int presetVal) { previewScenePreset(presetVal); }
+
+            @Override
+            public void onSetExplorerUiHidden(boolean hidden) {
+                bottomStack.setVisibility(hidden ? View.GONE : View.VISIBLE);
+                gearButton.setVisibility(hidden ? View.GONE : View.VISIBLE);
+                if (hidden) {
+                    if (showContinuePill != null) showContinuePill.setVisibility(View.GONE);
+                    if (hiddenBarHandle != null) hiddenBarHandle.setVisibility(View.GONE);
+                } else {
+                    if (hiddenBarHandle != null) {
+                        hiddenBarHandle.setVisibility(prefs.isShowDock() ? View.GONE : View.VISIBLE);
+                    }
+                }
+            }
+
+            @Override
+            public void onClosed(boolean applied, int prevPreset, boolean prevCustom) {
+                wallpaperExplorerOverlay = null;
+                if (!applied && prevCustom && !prefs.getCustomWallpaperPath().isEmpty()) {
+                    prefs.setCustomWallpaper(prefs.getCustomWallpaperPath());
+                }
+                applyWallpaper();
+                rebuildContinueRow();
+                if (applied) {
+                    if (!prefs.isShowDock() && idleFocusAnchor != null) {
+                        idleFocusAnchor.post(new Runnable() {
+                            @Override public void run() { idleFocusAnchor.requestFocus(); }
+                        });
+                    }
+                } else {
+                    showSettingsDialog();
+                }
+            }
+        });
+    }
+
+    private final SettingsRows.EditState chipEditState = new SettingsRows.EditState() {
+        @Override public boolean isEditing() { return settingsChipEditing; }
+        @Override public void setEditing(boolean editing) { settingsChipEditing = editing; }
+    };
+
+    private boolean focusFirstControlInList(ViewGroup group) { return SettingsRows.focusFirstControlInList(group); }
+    private View createMoreWallpapersTile(int extraCount, Runnable onPick) { return SettingsRows.createMoreWallpapersTile(this, extraCount, onPick); }
+    private View createWallpaperSwatch(int presetIdx, boolean selected, Runnable onPick) { return SettingsRows.createWallpaperSwatch(this, presetIdx, selected, onPick); }
+    private View createSettingsToggleRow(String label, boolean on, Runnable onToggle) { return SettingsRows.createToggleRow(this, label, on, onToggle); }
+    private View createSettingsChipRow(String label, String value, Runnable onPrev, Runnable onNext) { return SettingsRows.createChipRow(this, label, value, chipEditState, onPrev, onNext); }
+    private View createSettingsActionRow(String label, String actionLabel, Runnable onClick) { return SettingsRows.createActionRow(this, label, actionLabel, onClick); }
+
+    private void showArtworkPickerDialog() { PickerDialogs.showArtworkPicker(this, prefs); }
+    private void showWatchNextExcludedDialog() { PickerDialogs.showWatchNextExcluded(this, prefs, allApps, appByPkg, pickerHost()); }
+    private void showHiddenAppsDialog() { PickerDialogs.showHiddenApps(this, prefs, appByPkg); }
+    private void showWallpaperPickerDialog() { PickerDialogs.showWallpaperPicker(this, prefs, pickerHost()); }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
